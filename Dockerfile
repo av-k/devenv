@@ -4,7 +4,7 @@
 # Antigravity CLI. Agents run unprivileged; the only writable window into the
 # host is the project directory bind-mounted at /app.
 
-FROM node:24.20.0-slim
+FROM node:26
 
 # Pinned tool version. Override at build time with --build-arg. The agents'
 # versions are declared with the agents below.
