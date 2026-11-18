@@ -34,7 +34,8 @@ in bounds:
 
 ## Requirements
 
-Docker and bash. Nothing else — no Node, no agent installed on the host.
+Docker and bash. Directory locking uses `flock` on Linux or the system Perl
+on macOS.
 
 On Windows, use WSL2 with Docker CE **inside the distribution** rather than
 Docker Desktop, so `wsl --shutdown` returns the machine to zero background
@@ -78,19 +79,21 @@ cd ~/projects/my-service
 devenv claude          # Claude Code, scoped to this directory
 devenv codex
 devenv agy
-devenv                 # plain shell
+devenv                 # shell with all three agent credential volumes
+devenv bash            # shell without agent credential volumes
 ```
 
 First run of each agent prompts for login. Credentials are stored in Docker
 named volumes (`devenv-claude`, `devenv-codex`, `devenv-gemini`), so the login
 survives container recreation and never touches your project directory.
 
-**Only the named agent's volume is mounted.** `devenv codex` sees
-`devenv-codex` and neither of the others, so one agent cannot read another's
-token. Starting without naming an agent — a plain shell, or any other command —
-mounts all three, because an agent started from that shell would otherwise walk
-into a login whose result dies with the container. The launcher says which case
-you are in.
+`devenv` with no arguments opens the default shell with all three credential
+volumes, so you can start any agent from inside it with its saved login.
+`devenv claude`, `devenv codex`, and `devenv agy` mount only the named agent's
+volume. Other explicit commands, including `devenv bash` and `devenv npm test`,
+run without agent credential volumes. The same rules apply after `--`. TTYs,
+pipes, and redirection do not affect which volumes are mounted. The launcher
+reports the selection.
 
 | Flag | Effect |
 | --- | --- |
@@ -118,6 +121,15 @@ passed through untouched as well:
 ```bash
 devenv -- claude --version
 ```
+
+Commands also work with piped input and redirected output:
+
+```bash
+printf 'hello\n' | devenv cat > output.txt
+```
+
+`devenv` attaches stdin and allocates a TTY only when stdin, stdout, and stderr
+are all terminals. With redirected output, stdout and stderr stay separate.
 
 Only one session runs per directory; a second launch in the same directory is
 refused unless it is started with `--shared`. See
@@ -152,9 +164,10 @@ agent on one copy.
 
 ### One session per directory
 
-The launcher labels each container `devenv=<launch directory>` and refuses to
-start a second one for a directory that already has a session, unless the
-second is started with `--shared`.
+The launcher labels each container `devenv=<physical launch directory>` and
+locks the directory for ordinary launches. A symlink to the same directory
+counts as the same workspace. Use `--shared` to join a session that is starting
+or already running there.
 
 This is not caution about a rare race. Two agents in one working tree lose each
 other's work as a matter of course: editing a file is read-modify-write and
@@ -179,16 +192,15 @@ devenv: --shared: this directory is also used by devenv-my-service-1a2b3c4d-clau
 devenv: session devenv-my-service-1a2b3c4d-codex-1
 ```
 
-Without the flag the launch is refused and the running sessions are named. The
-flag goes on the session that joins, and like `--nested-sandbox` it has no
+Without the flag the launcher reports that the directory is busy. The flag
+goes on the session that joins, and like `--nested-sandbox` it has no
 setting in `.env.local`: sharing a tree is chosen per launch, not once and
 forgotten.
 
 Each session is a container of its own, with its own flags — add-ons, host
-ports, the egress filter or `--open` — its own resource limits, and only its
-own agent's credential volume. Two Claude Code sessions mount the same
-`devenv-claude` volume, as two Claude Code windows on one machine share
-`~/.claude`.
+ports, the egress filter or `--open` — and its own resource limits. Two
+sessions started with `devenv claude` mount the same `devenv-claude` volume,
+as two Claude Code windows on one machine share `~/.claude`.
 
 **What the flag does not do** is make the sharing safe. The agents still have
 one working tree, one `HEAD` and one index between them:
@@ -545,8 +557,8 @@ is worse — a capability that is itself a way out of a container.
 
 **What it does not fix.** Codex's sandbox restricts writes and network, not
 reads: a sandboxed command can still read anything in the container, mounted
-credential volumes included. That is why only the launched agent's volume is
-mounted at all.
+credential volumes included. Launch with `devenv codex` to mount only the
+Codex credential volume.
 
 Claude Code and Antigravity CLI do not sandbox their own commands, so the flag
 changes nothing for them.

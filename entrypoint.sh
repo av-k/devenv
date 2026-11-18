@@ -7,7 +7,7 @@ RUN_AS_GID="${DEVENV_GID:-1000}"
 
 if [ "$(id -u)" -eq 0 ]; then
     if [ "${DEVENV_FIREWALL:-on}" = "on" ]; then
-        if ! /usr/local/bin/init-firewall.sh; then
+        if ! /usr/local/bin/init-firewall.sh >&2; then
             echo "devenv: egress filter failed to apply; refusing to start." >&2
             echo "devenv: rerun with --open to start without it." >&2
             exit 1

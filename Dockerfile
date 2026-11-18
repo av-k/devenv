@@ -66,6 +66,9 @@ ARG CLAUDE_CODE_VERSION=latest
 ARG CODEX_VERSION=latest
 LABEL devenv.agents-refresh="${AGENTS_REFRESH}"
 
+# Fail the build if either the download or the installer exits with an error.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_CODE_VERSION}"
 
 RUN export CODEX_HOME=/opt/codex \
@@ -76,6 +79,8 @@ RUN export CODEX_HOME=/opt/codex \
 
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
 
+SHELL ["/bin/sh", "-c"]
+
 # ---------------------------------------------------------------------------
 # Runtime configuration
 # ---------------------------------------------------------------------------
@@ -83,14 +88,15 @@ USER root
 
 # Record what actually landed in the image. The agents install whatever is
 # latest at build time, so this file is the only record of which builds a given
-# image contains.
-RUN { \
-      echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
-      echo "claude: $(su node -c 'claude --version' 2>/dev/null || echo unknown)"; \
-      echo "codex:  $(su node -c 'codex --version'  2>/dev/null || echo unknown)"; \
-      echo "agy:    $(su node -c 'agy --version'    2>/dev/null || echo unknown)"; \
-      echo "node:   $(node --version)"; \
-    } > /opt/devenv/versions.txt
+# image contains. A failed version check must stop the build before it is tagged.
+RUN built="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    && claude_version="$(su node -c 'claude --version')" \
+    && codex_version="$(su node -c 'codex --version')" \
+    && agy_version="$(su node -c 'agy --version')" \
+    && node_version="$(node --version)" \
+    && printf 'built: %s\nclaude: %s\ncodex:  %s\nagy:    %s\nnode:   %s\n' \
+        "${built}" "${claude_version}" "${codex_version}" "${agy_version}" "${node_version}" \
+        > /opt/devenv/versions.txt
 
 # Agents self-update by writing into their own install directory. Making it
 # read-only pins the versions to the image, which is the point of baking them

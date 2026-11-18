@@ -91,7 +91,11 @@ usage() {
 Usage: devenv [options] [command ...]
 
 Runs a command inside the sandbox with the current directory mounted at /app.
-With no command, opens a shell. Agents available inside: claude, codex, agy.
+With no command, opens a shell with all three agent credential volumes so you
+can start claude, codex, or agy from it. Naming an agent mounts only its own
+volume. Any other explicit command, including 'devenv bash', runs without
+agent credential volumes. The same rules apply after '--', with a TTY, and
+with piped or redirected streams.
 
 Options:
   --build        Build the image, then exit.
@@ -116,7 +120,8 @@ option is the command, so `devenv claude --host-port 3000` hands --host-port
 to Claude Code. Anything after '--' is passed to the container untouched.
 
 Examples:
-  devenv                     # shell in the sandbox
+  devenv                     # shell with all agent credential volumes
+  devenv bash                # shell without agent credential volumes
   devenv claude              # Claude Code, scoped to this directory
   devenv --open codex        # Codex with unrestricted network
   devenv --host-port 3000 claude
@@ -524,7 +529,7 @@ elif [ ! -r "${ALLOWLIST}" ]; then
     exit 1
 fi
 
-WORKDIR="$(pwd)"
+WORKDIR="$(pwd -P)"
 LABEL="devenv=${WORKDIR}"
 
 # The agent the session runs, decided by the command. Anything that is not an
@@ -534,24 +539,48 @@ case "${1:-}" in
     *)                AGENT="shell" ;;
 esac
 
-# One session per directory unless --shared says otherwise. Two agents sharing
-# a working tree corrupt each other's edits, so a second one is a choice made
-# per launch; like --nested-sandbox there is no environment variable for it.
-#
-# The flag goes on the session that joins. The one already running was started
-# by the same person, who is the one deciding now.
-RUNNING="$(docker ps --filter "label=${LABEL}" --format '{{.Names}}')"
-if [ -n "${RUNNING}" ]; then
-    if [ "${SHARED}" = "off" ]; then
+directory_busy() {
+    if [ -n "$1" ]; then
         echo "devenv: a session is already running for ${WORKDIR}:" >&2
-        printf '%s\n' "${RUNNING}" | sed 's/^/devenv:   /' >&2
-        echo "devenv: use a separate clone or worktree for a second agent, or" >&2
-        echo "devenv: start it with --shared to run it in this directory too." >&2
-        exit 1
+        printf '%s\n' "$1" | sed 's/^/devenv:   /' >&2
+    else
+        echo "devenv: a session is starting or running for ${WORKDIR}." >&2
     fi
-    echo "devenv: --shared: this directory is also used by" \
-        "$(printf '%s' "${RUNNING}" | tr '\n' ' ')" >&2
-fi
+    echo "devenv: use a separate clone or worktree for a second agent, or" >&2
+    echo "devenv: start it with --shared to run it in this directory too." >&2
+    exit 1
+}
+
+lock_workdir() {
+    if command -v flock >/dev/null 2>&1; then
+        flock -n 9
+    elif command -v perl >/dev/null 2>&1; then
+        # macOS ships Perl, which can call flock(2) on the inherited fd.
+        perl -MFcntl=:flock -MErrno=EWOULDBLOCK,EAGAIN -e '
+            open(my $dir, "<&=9") or die "Cannot open work directory fd: $!\n";
+            exit 0 if flock($dir, LOCK_EX | LOCK_NB);
+            exit 1 if $! == EWOULDBLOCK || $! == EAGAIN;
+            die "Cannot lock work directory: $!\n";
+        '
+    else
+        echo "devenv: directory locking requires flock or perl." >&2
+        return 2
+    fi
+}
+
+running_sessions() {
+    local session path
+    # Earlier launchers could store a symlink path in the label. Compare
+    # directory identities too, and preserve whitespace in the stored paths.
+    docker ps --filter label=devenv --format '{{.Names}} {{.Label "devenv"}}{{printf "%c" 0}}' |
+        while IFS= read -r -d '' session; do
+            session="${session#$'\n'}"  # docker ps adds a newline after each record
+            path="${session#* }"
+            if [[ "${path}" = "${WORKDIR}" || ( "${path}" = /* && "${path}" -ef . ) ]]; then
+                printf '%s\n' "${session%% *}"
+            fi
+        done
+}
 
 # A name of the form <base>-<checksum>: the directory's own name, cut down to
 # what docker allows in a container name, and a checksum of the full path. Two
@@ -566,22 +595,6 @@ project_slug() {
     printf '%s-%08x' "${base:-root}" "${sum%% *}"
 }
 
-# The container's name, devenv-<project>-<agent>-<n>, e.g.
-# devenv-my-service-1a2b3c4d-claude-2. It is what `docker exec` takes, and with
-# several sessions in one directory a label filter would return all of them.
-#
-# <n> is the lowest number no container of this project and agent holds,
-# running or stopped - docker refuses a name in use either way. The first
-# claude is 1, a second one next to it is 2, and once the first has ended the
-# next claude takes 1 again. Two launches racing for one number cannot both get
-# it: the second fails with docker's "Conflict" error and can just be rerun.
-SESSION_PREFIX="devenv-$(project_slug "${WORKDIR}")-${AGENT}"
-SESSION_N=1
-while docker container inspect "${SESSION_PREFIX}-${SESSION_N}" >/dev/null 2>&1; do
-    SESSION_N=$((SESSION_N + 1))
-done
-SESSION_NAME="${SESSION_PREFIX}-${SESSION_N}"
-
 # Named on every start: an add-on changes what the session can run, and it is
 # chosen per run, so the line is the only record of which ones this one has.
 if [ ${#ADDONS[@]} -gt 0 ]; then
@@ -594,23 +607,25 @@ if [ ${#ADDONS[@]} -gt 0 ]; then
     fi
 fi
 
-# Credential volumes, one per agent. Mounting all three into every session lets
-# any agent read the others' tokens, so the volume follows the agent being
-# launched. The command decides, not DEVENV_AGENT: that is an identity label,
-# and keeping the two apart means `DEVENV_AGENT=claude-review devenv claude`
-# still gets Claude's volume and nobody has to think about it.
+# AGENT comes from the command. DEVENV_AGENT is an identity label.
 CREDS=()
 case "${AGENT}" in
     claude) CREDS=(-v devenv-claude:/home/node/.claude) ;;
     codex)  CREDS=(-v devenv-codex:/home/node/.codex) ;;
     agy)    CREDS=(-v devenv-gemini:/home/node/.gemini) ;;
-    *)      CREDS=(-v devenv-claude:/home/node/.claude \
-                   -v devenv-codex:/home/node/.codex \
-                   -v devenv-gemini:/home/node/.gemini)
-            echo "devenv: no agent named, so all three credential volumes are mounted." >&2
-            echo "devenv: name one - 'devenv claude', 'devenv codex', 'devenv agy' - to" >&2
-            echo "devenv: mount only its own." >&2 ;;
 esac
+if [ "$#" -eq 0 ]; then
+    CREDS=(-v devenv-claude:/home/node/.claude
+           -v devenv-codex:/home/node/.codex
+           -v devenv-gemini:/home/node/.gemini)
+    echo "devenv: default shell mounts all three agent credential volumes." >&2
+    echo "devenv: run 'devenv bash' for a shell without agent credential volumes." >&2
+    set -- bash
+elif [ ${#CREDS[@]} -gt 0 ]; then
+    echo "devenv: mounting only the ${AGENT} credential volume." >&2
+else
+    echo "devenv: running the command without agent credential volumes." >&2
+fi
 
 CAPS=()
 if [ "${FIREWALL}" = "on" ]; then
@@ -718,9 +733,47 @@ fi
 # with commas rather than colons: ':ro,z', not ':ro:z'.
 ALLOWLIST_OPTS=":ro${MOUNT_SUFFIX:+,${MOUNT_SUFFIX#:}}"
 
+SESSION_PREFIX="devenv-$(project_slug "${WORKDIR}")-${AGENT}"
+
+# Ordinary launches lock the directory inode before checking Docker. Probes
+# close their copy of the fd. The final exec keeps it until docker run exits.
+if [ "${SHARED}" = "off" ]; then
+    exec 9< .
+    lock_workdir || {
+        status=$?
+        [ "${status}" -ne 1 ] || directory_busy ""
+        echo "devenv: could not lock ${WORKDIR}." >&2
+        exit "${status}"
+    }
+fi
+
+RUNNING="$(exec 9<&-; running_sessions)"
+if [ -n "${RUNNING}" ]; then
+    if [ "${SHARED}" = "off" ]; then
+        directory_busy "${RUNNING}"
+    fi
+    echo "devenv: --shared: this directory is also used by ${RUNNING//$'\n'/ }" >&2
+fi
+
+# Use the lowest available number for this project and agent. A stopped
+# container still owns its name. Docker arbitrates any concurrent shared
+# launches that pick the same name.
+SESSION_N=1
+while docker container inspect "${SESSION_PREFIX}-${SESSION_N}" 9<&- >/dev/null 2>&1; do
+    SESSION_N=$((SESSION_N + 1))
+done
+SESSION_NAME="${SESSION_PREFIX}-${SESSION_N}"
+
 echo "devenv: session ${SESSION_NAME}" >&2
 
-exec docker run --rm -it --init \
+# Keep stdin attached for terminals, pipes, and files. A Docker TTY merges
+# stdout and stderr, so only allocate one when all three streams are terminals.
+IO_FLAGS=(-i)
+if [[ -t 0 && -t 1 && -t 2 ]]; then
+    IO_FLAGS+=(-t)
+fi
+
+exec docker run --rm "${IO_FLAGS[@]}" --init \
     --name "${SESSION_NAME}" \
     --label "${LABEL}" \
     --hostname devenv \
@@ -736,4 +789,4 @@ exec docker run --rm -it --init \
     "${LIMITS[@]}" \
     "${ADDON_RUN[@]}" \
     "${SESSION_IMAGE}" \
-    "${@:-bash}"
+    "$@"
