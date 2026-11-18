@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -23,23 +24,42 @@ CREDENTIAL_VOLUMES = {
 
 def docker_stub(args):
     state = Path(os.environ["TEST_DOCKER_STATE"])
+    mode = os.environ.get("TEST_DOCKER_MODE")
+    if mode == "list" and args[0] not in ("version", "ps"):
+        raise AssertionError(f"Unexpected Docker command while listing: {args}")
+    if (mode, args[0]) in (("daemon-down", "version"), ("ps-fails", "ps")):
+        print("docker: simulated daemon connection failure", file=sys.stderr)
+        return 1
     if args[0] == "version" or args[:2] == ["image", "inspect"]:
         return 0
     if args[0] == "ps":
-        label = args[args.index("--filter") + 1].split("=", 1)[1]
+        assert args[1:3] == ["--filter", "label=devenv"], args
+        template = args[args.index("--format") + 1]
         for container in sorted(state.iterdir()):
-            stored_label = container.read_text()
-            if label == "devenv":
-                print(f"{container.name} {stored_label.split('=', 1)[1]}\0")
-            elif stored_label == label:
-                print(container.name)
+            record = json.loads(container.read_text())
+            labels = record["labels"]
+            if "devenv" not in labels or record.get("stopped"):
+                continue
+            fields = {
+                '{{.Names}}': container.name,
+                '{{.Label "devenv"}}': labels["devenv"],
+                '{{.Label "devenv.role"}}': labels.get("devenv.role", ""),
+                '{{.Status}}': record["status"],
+                '{{printf "%c" 0}}': "\0",
+            }
+            print(re.sub(r"{{.*?}}", lambda match: fields[match[0]], template))
         return 0
     if args[:2] == ["container", "inspect"]:
+        if args[2] == "--format":
+            container = state / args[-1]
+            if not container.exists():
+                return 1
+            print(json.loads(container.read_text())["command"][0])
+            return 0
         return 0 if (state / args[2]).exists() else 1
     if args[0] != "run":
         raise AssertionError(f"Unexpected Docker command: {args}")
 
-    mode = os.environ.get("TEST_DOCKER_MODE")
     if mode in ("record", "io"):
         image_index = args.index(os.environ["DEVENV_IMAGE"])
         flags, command = args[1:image_index], args[image_index + 1:]
@@ -58,9 +78,9 @@ def docker_stub(args):
         sys.stdin.readline()
 
     container = state / args[args.index("--name") + 1]
-    label = args[args.index("--label") + 1]
+    labels = dict(args[index + 1].split("=", 1) for index, arg in enumerate(args) if arg == "--label")
     with container.open("x") as running:
-        running.write(label)
+        json.dump({"labels": labels, "status": "Up 2 minutes"}, running)
     try:
         if mode == "running":
             print("running", flush=True)
@@ -169,8 +189,98 @@ class SessionTests(unittest.TestCase):
         self.finish(claude, release=True)
 
     def test_legacy_session_with_symlink_label(self):
-        (self.state / "legacy-codex").write_text(f"devenv={self.alias}")
+        self.add_container("legacy-codex", self.alias)
         self.assertIn("legacy-codex", self.assert_busy(self.start("claude")))
+
+    def add_container(self, name, path, *, stopped=False, command="bash"):
+        (self.state / name).write_text(json.dumps({
+            "labels": {"devenv": str(path)} if path is not None else {},
+            "status": "Up 12 minutes",
+            "stopped": stopped,
+            "command": [command],
+        }))
+
+    def git(self, directory, *args):
+        return subprocess.run(
+            ["git", "-C", directory, *args], check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def list_sessions(self, mode="list"):
+        return subprocess.run(
+            [self.launcher, "sessions"],
+            cwd=self.state.parent,
+            env={
+                **self.env,
+                "DEVENV_ALLOWLIST_FILE": str(self.state.parent / "missing-allowlist"),
+                "DEVENV_IMAGE": "devenv:missing",
+                "TEST_DOCKER_MODE": mode,
+            },
+            capture_output=True,
+            text=True,
+            timeout=self.timeout,
+        )
+
+    def session_table(self, mode="list"):
+        result = self.list_sessions(mode)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        header, *rows = [re.split(r" {2,}", line) for line in result.stdout.splitlines()]
+        self.assertEqual(header, ["DIRECTORY", "BRANCH", "AGENT", "ROLE", "UPTIME", "CONTAINER"])
+        return {row[-1]: row[:-1] for row in rows}
+
+    def test_lists_new_and_legacy_sessions_for_same_named_directories(self):
+        for directory in (self.workdir, self.other):
+            self.git(directory, "init", "--quiet")
+        self.git(self.workdir, "symbolic-ref", "HEAD", "refs/heads/before-launch")
+        self.git(self.other, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.env["DEVENV_AGENT"] = "unrelated-identity"
+        codex = self.start("--role", "review checkout", "codex", mode="running")
+        self.ready(codex, "running")
+        new_name, = (container.name for container in self.state.iterdir())
+        self.git(self.workdir, "symbolic-ref", "HEAD", "refs/heads/current-branch")
+        old_name = "devenv-project-directory-deadbeef-claude-1"
+        self.add_container(old_name, self.other)
+        self.add_container("stopped", self.other, stopped=True)
+        self.add_container("unrelated", None)
+        self.assertEqual(self.session_table(), {
+            new_name: [str(self.workdir), "current-branch", "codex", "review checkout", "2 minutes"],
+            old_name: [str(self.other), "main", "claude", "-", "12 minutes"],
+        })
+        self.finish(codex, release=True)
+
+    def test_lists_detached_head_and_unavailable_branches(self):
+        self.git(self.workdir, "init", "--quiet")
+        self.git(self.workdir, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                 "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "initial")
+        self.git(self.workdir, "checkout", "--quiet", "--detach")
+        head = self.git(self.workdir, "rev-parse", "--short", "HEAD")
+        missing = self.workdir.parent / "deleted project"
+        self.add_container("old-random-name", self.workdir, command="agy")
+        self.add_container("devenv-deleted-deadbeef-shell-1", missing)
+        self.add_container("devenv-project-directory-deadbeef-shell-1", self.other)
+        self.assertEqual(self.session_table(mode=""), {
+            "old-random-name": [str(self.workdir), head, "agy", "-", "12 minutes"],
+            "devenv-deleted-deadbeef-shell-1": [str(missing), "-", "shell", "-", "12 minutes"],
+            "devenv-project-directory-deadbeef-shell-1": [
+                str(self.other), "-", "shell", "-", "12 minutes",
+            ],
+        })
+
+    def test_empty_session_list(self):
+        (self.state.parent / "allowlist.txt").unlink()
+        (self.state.parent / ".env.local").mkdir()
+        result = self.list_sessions()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout, "devenv: no running sessions.\n")
+
+    def test_session_list_docker_failure(self):
+        for mode in ("daemon-down", "ps-fails"):
+            with self.subTest(mode=mode):
+                result = self.list_sessions(mode=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("simulated daemon connection failure", result.stderr)
 
     def test_next_launch_after_docker_error(self):
         error = self.finish(self.start("claude", mode="fail"), status=125)
@@ -198,6 +308,12 @@ class SessionTests(unittest.TestCase):
     def assert_named_volumes(self, flags, expected):
         mounts = [flags[index + 1] for index, flag in enumerate(flags) if flag == "-v"]
         self.assertCountEqual([mount for mount in mounts if not mount.startswith("/")], expected)
+
+    def test_sessions_command_after_separator_runs_in_container(self):
+        result, flags, command = self.run_with_io("--", "sessions", mode="record", capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(command, ["sessions"])
+        self.assert_named_volumes(flags, [])
 
     def test_credential_volumes_and_command_arguments(self):
         agent_args = ("--host-port", "3000", "two words", "")

@@ -31,6 +31,157 @@ resolve_dir() {
     cd -P "$(dirname "${src}")" && pwd
 }
 
+usage() {
+    cat <<'EOF'
+Usage: devenv [options] [command ...]
+       devenv sessions
+
+Runs a command inside the sandbox with the current directory mounted at /app.
+With no command, opens a shell with all three agent credential volumes so you
+can start claude, codex, or agy from it. Naming an agent mounts only its own
+volume. Any other explicit command, including 'devenv bash', runs without
+agent credential volumes. The same rules apply after '--', with a TTY, and
+with piped or redirected streams.
+
+Run 'devenv sessions' on the host to list active sessions on the current Docker
+daemon. Use 'devenv -- sessions' to run a command named sessions in the container.
+
+Options:
+  --build        Build the image, then exit.
+  --update       Rebuild the agents at their latest versions, then exit.
+  --open         Start without the egress filter. Use deliberately.
+  --nested-sandbox
+                 Allow user namespaces, so an agent's own sandbox can run.
+                 Turns off the seccomp filter for the session; read the
+                 README before using it.
+  --versions     Print the tool versions baked into the image, then exit.
+  --host-port PORT
+                 Let the session reach this TCP port on the host, as
+                 host.docker.internal. Repeatable; for this run only.
+  --shared       Start even if a session is already running in this
+                 directory. For this run only.
+  --role TEXT    Label this session for 'devenv sessions'.
+  --with NAME    Add the add-on in addons/NAME on top of the image, for this
+                 run only. Repeatable. With --build or --update, builds it.
+  -h, --help     Show this help.
+
+Options go before the command. Everything from the first word that is not an
+option is the command, so `devenv claude --host-port 3000` hands --host-port
+to Claude Code. Anything after '--' is passed to the container untouched.
+
+Examples:
+  devenv                     # shell with all agent credential volumes
+  devenv bash                # shell without agent credential volumes
+  devenv claude              # Claude Code, scoped to this directory
+  devenv --open codex        # Codex with unrestricted network
+  devenv --host-port 3000 claude
+                             # Claude Code, able to reach port 3000 on the host
+  devenv --shared codex      # Codex next to a session already running here
+  devenv --role "review checkout" codex
+  devenv sessions            # list sessions from any directory
+EOF
+}
+
+# Everything below needs a working daemon. Checked separately from the image so
+# an unreachable daemon is not reported as a missing image: that answer sends
+# people off to run --build, which cannot work either, and hides the real
+# cause - a stopped daemon, or an account that is not in the docker group.
+require_docker() {
+    local err
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "devenv: docker is not on PATH." >&2
+        exit 1
+    fi
+    if ! err="$(docker version --format '{{.Server.Version}}' 2>&1 >/dev/null)"; then
+        echo "devenv: cannot reach the docker daemon. It reports:" >&2
+        printf '  %s\n' "${err}" >&2
+        exit 1
+    fi
+}
+
+docker_sessions() {
+    docker ps --filter label=devenv --format "$1"
+}
+
+command_agent() {
+    case "${1:-}" in
+        claude|codex|agy) printf '%s\n' "$1" ;;
+        *)                printf 'shell\n' ;;
+    esac
+}
+
+session_branch() (
+    local path="$1" ref
+    [ -d "${path}" ] && [ -r "${path}" ] && [ -x "${path}" ] || return 1
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+    [ "$(git -C "${path}" rev-parse --is-inside-work-tree)" = true ] || return 1
+    if ref="$(git -C "${path}" symbolic-ref --quiet HEAD)"; then
+        printf '%s\n' "${ref#refs/heads/}"
+    else
+        git -C "${path}" rev-parse --short HEAD
+    fi
+)
+
+session_rows() {
+    local name path role uptime branch agent command
+    local named_session='^devenv-.+-[0-9a-f]{8}-(claude|codex|agy|shell)-[0-9]+$'
+    while IFS= read -r -d '' name && IFS= read -r -d '' path &&
+          IFS= read -r -d '' role && IFS= read -r -d '' uptime; do
+        name="${name#$'\n'}"  # docker ps adds a newline after each record
+        if [[ "${name}" =~ ${named_session} ]]; then
+            agent="${BASH_REMATCH[1]}"
+        elif command="$(docker container inspect --format '{{with .Config.Cmd}}{{index . 0}}{{end}}' "${name}" 2>/dev/null)"; then
+            # Early launchers let Docker pick the name.
+            agent="$(command_agent "${command}")"
+        else
+            agent="-"
+        fi
+        branch="$(session_branch "${path}" 2>/dev/null)" || branch="-"
+        # Keep each session on one line even if a label contains a tab or newline.
+        path="${path//[$'\t\r\n']/ }"
+        role="${role//[$'\t\r\n']/ }"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${path:--}" "${branch}" "${agent}" \
+            "${role:--}" "${uptime#Up }" "${name}"
+    done
+}
+
+list_sessions() {
+    local table
+    require_docker
+    # A NUL terminates each field so paths and roles can contain whitespace.
+    local format='{{.Names}}{{printf "%c" 0}}{{.Label "devenv"}}{{printf "%c" 0}}{{.Label "devenv.role"}}{{printf "%c" 0}}{{.Status}}{{printf "%c" 0}}'
+    if ! table="$(docker_sessions "${format}" | session_rows)"; then
+        echo "devenv: could not list Docker sessions." >&2
+        return 1
+    fi
+    if [ -z "${table}" ]; then
+        echo "devenv: no running sessions."
+        return 0
+    fi
+    { printf 'DIRECTORY\tBRANCH\tAGENT\tROLE\tUPTIME\tCONTAINER\n'; printf '%s\n' "${table}"; } |
+        awk -F '\t' '{
+            for (i = 1; i <= NF; i++) {
+                cell[NR, i] = $i
+                if (length($i) > width[i]) width[i] = length($i)
+            }
+        }
+        END {
+            for (row = 1; row <= NR; row++) {
+                for (i = 1; i < 6; i++) printf "%-*s  ", width[i], cell[row, i]
+                print cell[row, 6]
+            }
+        }'
+}
+
+if [ "${1:-}" = sessions ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "Usage: devenv sessions" >&2
+        exit 1
+    fi
+    list_sessions
+    exit 0
+fi
+
 REPO_DIR="$(resolve_dir "${BASH_SOURCE[0]}")"
 
 # Local settings. Anything wrong with this file is reported rather than
@@ -56,6 +207,7 @@ ALLOWLIST="${DEVENV_ALLOWLIST_FILE:-${REPO_DIR}/allowlist.txt}"
 FIREWALL="on"
 NESTED="off"
 SHARED="off"
+ROLE=""
 ADDONS=()
 ACTION=""
 
@@ -85,67 +237,6 @@ PORT_RE='^[1-9][0-9]{0,4}$'
 # back to exactly one set of add-ons. Allow '_' here and `--with a_b` collides
 # with `--with a --with b` again - both would build and run devenv:local_a_b.
 ADDON_NAME_RE='^[a-z0-9][a-z0-9-]*$'
-
-usage() {
-    cat <<'EOF'
-Usage: devenv [options] [command ...]
-
-Runs a command inside the sandbox with the current directory mounted at /app.
-With no command, opens a shell with all three agent credential volumes so you
-can start claude, codex, or agy from it. Naming an agent mounts only its own
-volume. Any other explicit command, including 'devenv bash', runs without
-agent credential volumes. The same rules apply after '--', with a TTY, and
-with piped or redirected streams.
-
-Options:
-  --build        Build the image, then exit.
-  --update       Rebuild the agents at their latest versions, then exit.
-  --open         Start without the egress filter. Use deliberately.
-  --nested-sandbox
-                 Allow user namespaces, so an agent's own sandbox can run.
-                 Turns off the seccomp filter for the session; read the
-                 README before using it.
-  --versions     Print the tool versions baked into the image, then exit.
-  --host-port PORT
-                 Let the session reach this TCP port on the host, as
-                 host.docker.internal. Repeatable; for this run only.
-  --shared       Start even if a session is already running in this
-                 directory. For this run only.
-  --with NAME    Add the add-on in addons/NAME on top of the image, for this
-                 run only. Repeatable. With --build or --update, builds it.
-  -h, --help     Show this help.
-
-Options go before the command. Everything from the first word that is not an
-option is the command, so `devenv claude --host-port 3000` hands --host-port
-to Claude Code. Anything after '--' is passed to the container untouched.
-
-Examples:
-  devenv                     # shell with all agent credential volumes
-  devenv bash                # shell without agent credential volumes
-  devenv claude              # Claude Code, scoped to this directory
-  devenv --open codex        # Codex with unrestricted network
-  devenv --host-port 3000 claude
-                             # Claude Code, able to reach port 3000 on the host
-  devenv --shared codex      # Codex next to a session already running here
-EOF
-}
-
-# Everything below needs a working daemon. Checked separately from the image so
-# an unreachable daemon is not reported as a missing image: that answer sends
-# people off to run --build, which cannot work either, and hides the real
-# cause - a stopped daemon, or an account that is not in the docker group.
-require_docker() {
-    local err
-    if ! command -v docker >/dev/null 2>&1; then
-        echo "devenv: docker is not on PATH." >&2
-        exit 1
-    fi
-    if ! err="$(docker version --format '{{.Server.Version}}' 2>&1 >/dev/null)"; then
-        echo "devenv: cannot reach the docker daemon. It reports:" >&2
-        printf '  %s\n' "${err}" >&2
-        exit 1
-    fi
-}
 
 # Checked before any `docker run`, so a missing image is named as such instead
 # of docker trying to pull devenv:local from a registry and answering with
@@ -426,6 +517,12 @@ while [[ $# -gt 0 ]]; do
         --open)     FIREWALL="off"; shift ;;
         --nested-sandbox) NESTED="on"; shift ;;
         --shared)   SHARED="on"; shift ;;
+        --role)     if [[ $# -lt 2 || "$2" == --* ]]; then
+                        echo "devenv: --role requires text." >&2
+                        exit 1
+                    fi
+                    ROLE="$2"; shift 2 ;;
+        --role=*)   ROLE="${1#--role=}"; shift ;;
         --with)     if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
                         missing_addon_name
                     fi
@@ -530,14 +627,14 @@ elif [ ! -r "${ALLOWLIST}" ]; then
 fi
 
 WORKDIR="$(pwd -P)"
-LABEL="devenv=${WORKDIR}"
+LABELS=(--label "devenv=${WORKDIR}")
+if [ -n "${ROLE}" ]; then
+    LABELS+=(--label "devenv.role=${ROLE}")
+fi
 
 # The agent the session runs, decided by the command. Anything that is not an
 # agent - a plain shell, a script, `npm test` - counts as "shell".
-case "${1:-}" in
-    claude|codex|agy) AGENT="$1" ;;
-    *)                AGENT="shell" ;;
-esac
+AGENT="$(command_agent "${1:-}")"
 
 directory_busy() {
     if [ -n "$1" ]; then
@@ -572,7 +669,7 @@ running_sessions() {
     local session path
     # Earlier launchers could store a symlink path in the label. Compare
     # directory identities too, and preserve whitespace in the stored paths.
-    docker ps --filter label=devenv --format '{{.Names}} {{.Label "devenv"}}{{printf "%c" 0}}' |
+    docker_sessions '{{.Names}} {{.Label "devenv"}}{{printf "%c" 0}}' |
         while IFS= read -r -d '' session; do
             session="${session#$'\n'}"  # docker ps adds a newline after each record
             path="${session#* }"
@@ -775,7 +872,7 @@ fi
 
 exec docker run --rm "${IO_FLAGS[@]}" --init \
     --name "${SESSION_NAME}" \
-    --label "${LABEL}" \
+    "${LABELS[@]}" \
     --hostname devenv \
     -v "${WORKDIR}:/app${MOUNT_SUFFIX}" \
     "${CREDS[@]}" \

@@ -150,6 +150,33 @@ claude next to it `2`, a codex next to them `codex-1`. When a session ends its
 number is free again. `docker exec`, `docker stop` and `docker logs` take this
 name.
 
+### Listing active sessions
+
+Run `devenv sessions` on the host from any directory to see the sessions on
+the current Docker daemon. The full launch path distinguishes checkouts with
+the same directory name. Use the container name with `docker exec`, for example
+`docker exec -it -u node devenv-my-service-1a2b3c4d-codex-1 bash`.
+
+```bash
+devenv --role "review checkout" codex
+devenv sessions
+```
+
+```text
+DIRECTORY                   BRANCH   AGENT   ROLE             UPTIME      CONTAINER
+/home/me/review/my-service  review   codex   review checkout  8 minutes   devenv-my-service-1a2b3c4d-codex-1
+/home/me/work/my-service    feature  claude  -                26 minutes  devenv-my-service-9e8f7a6b-claude-1
+```
+
+`--role` is an optional description independent of `DEVENV_AGENT` and Git
+identity. Sessions without a role, including older sessions, show `-`.
+The branch comes from the host checkout when you list the sessions. A detached
+checkout shows its short commit hash. An unavailable directory or one outside
+a Git working tree shows `-`.
+
+Listing needs a reachable Docker daemon. Use `devenv -- sessions` to run a
+command named `sessions` inside the container.
+
 ---
 
 ## Working with more than one agent
