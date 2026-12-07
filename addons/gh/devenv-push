@@ -1,0 +1,147 @@
+#!/usr/bin/python3 -I
+"""Pushes one branch of a repository in /app to GitHub, with the token handed to this session.
+
+Usage: devenv-push <repository folder> <branch>
+
+The only push path the gh add-on offers an agent. It refuses develop, master,
+main, staging, production and release branches, the repository's default
+branch, and any repository whose origin is not on github.com. It never forces,
+sends no tags, and sends the commit the branch pointed to when the command
+started, even if HEAD in the shared worktree moves meanwhile.
+
+The push itself runs from an empty transport repository in a temporary folder
+that reads the objects of the work repository: the work repository's config,
+hooks and remotes take no part in it, so nothing in them can change the URL,
+the network settings or the credentials. Pre-commit and the review before the
+push are the agent's duty; this program does not check them. README "The gh
+add-on" has the reasons.
+"""
+
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+GIT_BINARY = "/usr/bin/git"
+GITHUB_URL = "https://github.com/"
+CREDENTIAL_HELPER = "!/usr/bin/gh auth git-credential"  # the token the owner handed to this session
+PROTECTED_BRANCHES = {"main", "master", "develop", "staging", "production", "release"}
+PROTECTED_PREFIXES = ("release/", "release-")
+ORIGIN_PATTERN = re.compile(
+    r"(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
+# Git sees no system file, no global file with the agent's edits, and nothing
+# from the caller's environment; HOME is the user's own, where gh keeps the login
+GIT_ENVIRONMENT = {
+    "PATH": "/opt/devenv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "LANG": "C.UTF-8",
+    "HOME": pwd.getpwuid(os.getuid()).pw_dir,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+
+
+class Refused(Exception):
+    pass
+
+
+def main(args=None):
+    args = sys.argv[1:] if args is None else args
+    try:
+        return push(*parse_args(args))
+    except Refused as refusal:
+        print(f"devenv-push: {refusal}", file=sys.stderr)
+        return 1
+
+
+def parse_args(args):
+    if len(args) != 2:
+        raise Refused("usage: devenv-push <repository folder> <branch>")
+    folder, branch = os.path.realpath(args[0]), args[1]
+    if branch in PROTECTED_BRANCHES or branch.startswith(PROTECTED_PREFIXES):
+        raise Refused(f"{branch} is a protected branch; the owner pushes it")
+    return folder, branch
+
+
+def push(folder, branch):
+    work = Git("-C", folder, "-c", f"safe.directory={folder}")
+    if work.output("rev-parse", "--show-toplevel", check=False) != folder:
+        raise Refused(f"{folder} is not the top folder of a git repository")
+    commit = work.output("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", check=False)
+    if not commit:
+        raise Refused(f"no local branch {branch} in {folder}")
+    url = github_url(work)
+    if is_partial_clone(work):
+        raise Refused(f"{folder} is a partial clone: the push needs every object here, so use a full clone")
+    with tempfile.TemporaryDirectory(prefix="devenv-push-") as temporary_folder:
+        transport = transport_repository(temporary_folder, work)
+        if default_branch(transport, url) == branch:
+            raise Refused(f"{branch} is the default branch of {url}; the owner pushes it")
+        result = transport.run("push", url, f"{commit}:refs/heads/{branch}")
+    if result.returncode == 0:
+        print(f"devenv-push: pushed {commit} to {url} {branch}. refs/remotes/origin/{branch} is not updated here.")
+    return result.returncode
+
+
+def github_url(work):
+    origins = work.output("config", "--get-all", "remote.origin.url", check=False).splitlines()
+    match = ORIGIN_PATTERN.fullmatch(origins[0]) if len(origins) == 1 else None
+    if match is None:
+        raise Refused("remote origin is not one github.com repository")
+    return GITHUB_URL + match.group(1)
+
+
+def is_partial_clone(work):
+    """Git marks a partial clone with extensions.partialClone or with a remote's promisor = true."""
+    if work.output("config", "--get", "extensions.partialClone", check=False):
+        return True
+    promisors = work.output("config", "--type=bool", "--get-regexp", r"^remote\..*\.promisor$", check=False)
+    return any(line.split()[-1] == "true" for line in promisors.splitlines())
+
+
+def transport_repository(temporary_folder, work):
+    """An empty bare repository that borrows the work repository's objects: no config, hooks, refs or remotes."""
+    git_folder = os.path.join(temporary_folder, "transport.git")
+    Git().output("init", "--quiet", "--bare", "--template=", git_folder)
+    os.makedirs(os.path.join(git_folder, "objects", "info"), exist_ok=True)
+    with open(os.path.join(git_folder, "objects", "info", "alternates"), "w") as alternates:
+        alternates.write(work_path(work, "objects") + "\n")
+    shallow_file = work_path(work, "shallow")
+    if os.path.isfile(shallow_file):  # where the history of a shallow clone ends
+        shutil.copyfile(shallow_file, os.path.join(git_folder, "shallow"))
+    return Git(f"--git-dir={git_folder}", "-c", f"credential.https://github.com.helper={CREDENTIAL_HELPER}")
+
+
+def work_path(work, name):
+    return work.output("rev-parse", "--path-format=absolute", "--git-path", name)
+
+
+def default_branch(transport, url):
+    answer = transport.output("ls-remote", "--symref", url, "HEAD")
+    match = re.match(r"ref: refs/heads/(\S+)\tHEAD$", answer.splitlines()[0] if answer else "")
+    if match is None:
+        raise Refused(f"cannot read the default branch of {url}")
+    return match.group(1)
+
+
+class Git:
+    """git with a clean environment and the given leading options."""
+
+    def __init__(self, *options):
+        self.command = [GIT_BINARY, *options]
+
+    def run(self, *args):
+        return subprocess.run(self.command + list(args), env=GIT_ENVIRONMENT)
+
+    def output(self, *args, check=True):
+        result = subprocess.run(self.command + list(args), env=GIT_ENVIRONMENT, capture_output=True, text=True)
+        if check and result.returncode != 0:
+            raise Refused(f"git {args[0]} failed: {result.stderr.strip()}")
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+
+if __name__ == "__main__":
+    sys.exit(main())

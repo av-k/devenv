@@ -1,8 +1,188 @@
-#!/bin/sh
-# Runs the gh that the add-on installed.
-#
-# Installed as /opt/devenv/bin/gh, first in PATH, root-owned and unwritable.
-# The package's own /usr/bin/gh comes after the writable virtualenv in PATH,
-# so a package installed there could otherwise put another gh in front of it.
-# Everything is passed on unchanged.
-exec /usr/bin/gh "$@"
+#!/usr/bin/python3 -I
+"""Runs the gh that the add-on installed, but only for the operations it allows.
+
+Installed as /opt/devenv/bin/gh, root-owned and in PATH before every folder the
+session can write to, so every agent and script in the session that calls `gh`
+comes here. Everything outside OPERATIONS is
+refused before gh starts: merge, close, reopen, review, release, repository
+changes, `gh api`, `gh auth` except `status`, aliases and extensions. The host
+hands a token over with /usr/bin/gh itself. The PermissionRequest hook loads this
+file for the same rules. README "The gh add-on" has the reasons.
+"""
+
+import os
+import re
+import sys
+
+GH_BINARY = "/usr/bin/gh"
+PROJECT_DIR = "/app"  # files for a PR body or an attachment must come from the project
+SECRETS_DIR = "/app/.secrets"  # never from here, even when a command names it
+
+BOOL = "bool"
+TEXT = "text"
+REPO = "repo"
+NUMBER = "number"
+HOST = "host"
+FILE = "file"
+ATTACH = "attach"  # a file, optionally followed by "#alt text"; the only flag that may repeat
+
+REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+NUMBER_PATTERN = re.compile(r"[0-9]+")
+
+# No pager and no prompts, so no pager or editor the session configured ever starts
+GH_ENVIRONMENT = {"GH_PAGER": "cat", "GH_PROMPT_DISABLED": "1"}
+
+REPO_FLAG = {"repo": ("R", REPO)}
+JSON_FLAGS = {"json": (None, TEXT), "jq": ("q", TEXT)}
+
+# (command, subcommand) -> (kind of the one positional argument or None, {long flag: (short flag, kind)},
+# flags that must be given, flags of which at least one must be given)
+OPERATIONS = {
+    ("auth", "status"): (None, {"hostname": ("h", HOST)}, (), ()),
+    ("repo", "view"): (REPO, JSON_FLAGS, (), ()),
+    ("pr", "view"): (NUMBER, {**REPO_FLAG, **JSON_FLAGS, "comments": ("c", BOOL)}, (), ()),
+    ("pr", "list"): (None, {**REPO_FLAG, **JSON_FLAGS, "head": ("H", TEXT), "base": ("B", TEXT),
+                            "state": ("s", TEXT), "limit": ("L", NUMBER), "author": ("A", TEXT)}, (), ()),
+    ("pr", "diff"): (NUMBER, {**REPO_FLAG, "name-only": (None, BOOL), "patch": (None, BOOL)}, (), ()),
+    ("pr", "checks"): (NUMBER, {**REPO_FLAG, **JSON_FLAGS, "watch": (None, BOOL), "required": (None, BOOL)}, (), ()),
+    # --head given means gh never pushes the branch itself; the agent pushes with devenv-push
+    ("pr", "create"): (None, {**REPO_FLAG, "head": ("H", TEXT), "base": ("B", TEXT), "title": ("t", TEXT),
+                              "body": ("b", TEXT), "body-file": ("F", FILE), "attach": (None, ATTACH)},
+                       ("repo", "head", "base", "title"), ("body", "body-file")),
+    # with nothing to change or post, gh would open its field picker or an editor
+    ("pr", "edit"): (NUMBER, {**REPO_FLAG, "title": ("t", TEXT), "body": ("b", TEXT), "body-file": ("F", FILE),
+                              "attach": (None, ATTACH)}, ("repo",), ("title", "body", "body-file", "attach")),
+    ("pr", "comment"): (NUMBER, {**REPO_FLAG, "body": ("b", TEXT), "body-file": ("F", FILE),
+                                 "attach": (None, ATTACH)}, ("repo",), ("body", "body-file", "attach")),
+    ("run", "view"): (NUMBER, {**REPO_FLAG, **JSON_FLAGS, "log": (None, BOOL), "log-failed": (None, BOOL),
+                               "job": ("j", NUMBER)}, (), ()),
+    ("run", "list"): (None, {**REPO_FLAG, **JSON_FLAGS, "branch": ("b", TEXT), "limit": ("L", NUMBER),
+                             "workflow": ("w", TEXT)}, (), ()),
+}
+
+
+class Refused(Exception):
+    def __init__(self, operation, reason):
+        super().__init__(f'gh {operation}: {reason} is not allowed in a devenv session (README "The gh add-on")')
+
+
+def main():
+    try:
+        argv = check(sys.argv[1:])
+    except Refused as refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    os.execve(GH_BINARY, [GH_BINARY] + argv, {**os.environ, **GH_ENVIRONMENT})
+
+
+def check(args):
+    """Returns the arguments for gh in one canonical form, or raises Refused.
+
+    Canonical: every flag as --name or --name=value, then the positional argument,
+    so gh reads exactly the values checked here.
+    """
+    if args in (["--version"], ["--help"]):
+        return list(args)
+    key = tuple(args[:2])
+    if key not in OPERATIONS:
+        raise Refused(operation_words(args), "this command")
+    operation = " ".join(key)
+    if args[2:] == ["--help"]:
+        return list(key) + ["--help"]
+    positional_kind, flags, required, at_least_one = OPERATIONS[key]
+    values, positionals = parse(operation, flags, args[2:])
+    for name in required:
+        if name not in values:
+            raise Refused(operation, f"a call without --{name}")
+    if at_least_one and not any(name in values for name in at_least_one):
+        raise Refused(operation, "a call without one of --" + ", --".join(at_least_one))
+    if "body" in values and "body-file" in values:
+        raise Refused(operation, "--body together with --body-file")
+    check_positionals(operation, positional_kind, positionals)
+    argv = list(key)
+    for name, given in values.items():
+        argv += [f"--{name}" if value is True else f"--{name}={value}" for value in given]
+    return argv + positionals
+
+
+def parse(operation, flags, tokens):
+    long_by_short = {short: name for name, (short, _) in flags.items() if short}
+    values = {}
+    positionals = []
+    tokens = iter(tokens)
+    for token in tokens:
+        if not token.startswith("-"):
+            positionals.append(token)
+            continue
+        if token.startswith("--"):
+            name, has_value, value = token[2:].partition("=")
+        elif len(token) == 2 and token[1] in long_by_short:
+            name, has_value, value = long_by_short[token[1]], "", ""
+        else:
+            raise Refused(operation, f"flag {token}")  # also -Rvalue, -abc, "-" and "--"
+        if name not in flags:
+            raise Refused(operation, f"flag --{name}")
+        kind = flags[name][1]
+        if kind == BOOL:
+            if has_value:
+                raise Refused(operation, f"a value for --{name}")
+            value = True
+        else:
+            if not has_value:
+                value = next(tokens, "")
+            check_value(operation, name, kind, value)
+        if name in values and kind != ATTACH:
+            raise Refused(operation, f"--{name} given twice")
+        values.setdefault(name, []).append(value)
+    return values, positionals
+
+
+def check_value(operation, name, kind, value):
+    if value == "":
+        raise Refused(operation, f"an empty --{name}")
+    if kind == REPO and not REPO_PATTERN.fullmatch(value):
+        raise Refused(operation, f"--{name} other than OWNER/REPO")
+    if kind == NUMBER and not NUMBER_PATTERN.fullmatch(value):
+        raise Refused(operation, f"--{name} other than a number")
+    if kind == HOST and value != "github.com":
+        raise Refused(operation, f"--{name} other than github.com")
+    if kind == FILE:
+        check_project_file(operation, name, value)
+    if kind == ATTACH:
+        path, _, alt_text = value.partition("#")
+        if "#" in alt_text:
+            raise Refused(operation, f"--{name} with more than one #")
+        check_project_file(operation, name, path)
+
+
+def check_project_file(operation, name, path):
+    if path == "-":  # gh reads standard input for it, which can come from any file
+        raise Refused(operation, f"--{name} -")
+    real_path = os.path.realpath(path)
+    if not is_inside(real_path, PROJECT_DIR) or is_inside(real_path, SECRETS_DIR):
+        raise Refused(operation, f"--{name} with a file outside {PROJECT_DIR} or inside {SECRETS_DIR}")
+    if not os.path.isfile(real_path):  # a pipe or a device could hand gh anything
+        raise Refused(operation, f"--{name} with a path that is not an existing file")
+
+
+def check_positionals(operation, kind, positionals):
+    if kind is None and not positionals:
+        return
+    pattern = {NUMBER: NUMBER_PATTERN, REPO: REPO_PATTERN}.get(kind)
+    if pattern is None or len(positionals) != 1 or not pattern.fullmatch(positionals[0]):
+        expected = {NUMBER: "one number", REPO: "one OWNER/REPO"}.get(kind, "no argument")
+        raise Refused(operation, f"arguments other than {expected}")
+
+
+def is_inside(path, folder):
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def operation_words(args):
+    """The command words to name in a refusal; other arguments are left out of the message."""
+    words = [arg for arg in args[:2] if re.fullmatch(r"[a-z][a-z-]*", arg)]
+    return " ".join(words) or "without a command"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

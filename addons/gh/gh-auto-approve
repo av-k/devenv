@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""PermissionRequest hook of the gh add-on: the owner's autonomous mode for one Claude session.
+
+Claude Code asks before every `gh` and `devenv-push` call (managed ask rules). To
+let one session run them without prompts, the owner writes
+"<end time in epoch seconds> <session id>" into MARKER_PATH from the host. Until
+that time, this hook approves that session's calls, and only calls the gh wrapper
+would run anyway. It never denies: with no answer, Claude Code asks as usual. The
+session user cannot create or change MARKER_PATH: it is a root-owned file in a
+root-owned folder.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import shlex
+import sys
+import time
+
+MARKER_PATH = "/etc/devenv/gh-auto"
+GH_WRAPPER_PATH = "/opt/devenv/bin/gh"
+# Any of these, even inside quotes, leaves the call to the prompt: Bash would run or expand
+# something else than the plain words checked here
+SHELL_SYNTAX = set(";&|<>()$`\\\n*?[]{}~")
+ALLOW = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+
+
+def main():
+    event = json.load(sys.stdin)
+    if is_approved(event):
+        json.dump(ALLOW, sys.stdout)
+    return 0
+
+
+def is_approved(event):
+    if event.get("tool_name") != "Bash" or not command_allowed(event.get("tool_input", {}).get("command", "")):
+        return False
+    return marker_allows(event.get("session_id"))  # last, so a marker removed meanwhile counts
+
+
+def marker_allows(session_id):
+    try:
+        with open(MARKER_PATH) as marker:
+            fields = marker.read().split()
+    except OSError:
+        return False
+    if len(fields) != 2 or not fields[0].isdigit():
+        return False
+    end_epoch_seconds, marker_session_id = int(fields[0]), fields[1]
+    return session_id == marker_session_id and time.time() < end_epoch_seconds
+
+
+def command_allowed(command):
+    if not command or SHELL_SYNTAX & set(command):
+        return False
+    try:
+        words = shlex.split(command)
+        has_comment = shlex.split(command, comments=True) != words  # an unquoted #, where Bash may drop the rest
+    except ValueError:
+        return False
+    if has_comment:
+        return False
+    if words[:1] == ["devenv-push"]:
+        return len(words) == 3  # devenv-push checks the folder and the branch itself
+    if words[:1] != ["gh"]:
+        return False
+    wrapper = load_wrapper()
+    try:
+        wrapper.check(words[1:])
+    except wrapper.Refused:
+        return False
+    return True
+
+
+def load_wrapper():
+    sys.dont_write_bytecode = True  # no __pycache__ beside the wrapper, in a folder on PATH
+    loader = importlib.machinery.SourceFileLoader("devenv_gh_wrapper", GH_WRAPPER_PATH)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    wrapper = importlib.util.module_from_spec(spec)
+    loader.exec_module(wrapper)
+    return wrapper
+
+
+if __name__ == "__main__":
+    sys.exit(main())
