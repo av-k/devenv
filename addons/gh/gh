@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs the gh that the add-on installed.
+#
+# Installed as /opt/devenv/bin/gh, first in PATH, root-owned and unwritable.
+# The package's own /usr/bin/gh comes after the writable virtualenv in PATH,
+# so a package installed there could otherwise put another gh in front of it.
+# Everything is passed on unchanged.
+exec /usr/bin/gh "$@"

@@ -303,7 +303,10 @@ the commit identity, so `git log` and `git branch` agree about who did what —
 Nothing reaches `main` except through a pull request a human has read. The
 container holds no push credentials and no SSH agent, which makes that the path
 of least resistance rather than a rule to remember: the branch reaches the
-host, you read the diff, you open the PR.
+host, you read the diff, you open the PR. A session you hand a token through
+the [gh add-on](#the-gh-add-on) can push and open the PR itself; keep the push
+on the host there too, and let the agent open the PR for the branch you
+pushed.
 
 ### Handing work over
 
@@ -359,7 +362,9 @@ aligned, a repository in a *subdirectory* of `/app` needs its own
 `safe.directory` entry. git prints the exact command when that happens.
 
 Push credentials are yours, not the container's. There is no SSH agent and no
-token inside; a push happens from the host, after you have read the diff.
+token inside, unless you hand one session a token through the
+[gh add-on](#the-gh-add-on); a push happens from the host, after you have read
+the diff.
 
 ---
 
@@ -746,8 +751,8 @@ filter.
 ## Add-ons
 
 Some sessions need tools the image should not carry for everyone — a browser
-for end-to-end work is the first. An add-on is an image layered on top of the
-base, chosen per run:
+for end-to-end work, or a GitHub CLI that can act on your account. An add-on is
+an image layered on top of the base, chosen per run:
 
 ```bash
 devenv --build --with playwright          # build the base, then the add-on on it
@@ -950,6 +955,142 @@ own.
 
 ---
 
+## The gh add-on
+
+The GitHub CLI, for an agent that opens pull requests, comments on them and
+attaches screenshots to them. The image carries the program and no
+credentials: a session starts logged out and acts on GitHub as you only after
+you hand that one session a token.
+
+```bash
+devenv --build --with gh
+devenv --with gh claude
+```
+
+| Component | Version | |
+| --- | --- | --- |
+| `gh` | The latest in GitHub's apt repository at build time, 2.99.0 or later | `ARG GH_MIN_VERSION` in `addons/gh/Dockerfile`. 2.99.0 is the first release with `--attach` on `gh pr create`, `gh pr edit` and `gh pr comment` |
+
+`devenv --versions --with gh` prints the version in the image.
+
+- **From GitHub's apt repository**, the source GitHub documents for Debian,
+  signed with GitHub's keyring. The build checks the keyring's SHA-256
+  (`ARG GH_KEYRING_SHA256`). When GitHub rotates the key, the build fails at
+  that check: take the new value from `docs/install_linux.md` in cli/cli, not
+  from the downloaded file. Debian has a `gh` package of its own; the build
+  fetches only GitHub's index, so Debian's is never a candidate, and
+  `apt-get update --error-on=any` fails when that index cannot be fetched. The
+  build log shows `apt-cache policy gh`.
+- **The build fails** if the version is not a plain release (X.Y.Z), is below
+  `GH_MIN_VERSION`, or one of the three commands has no `--attach`.
+- **It moves with the base.** `devenv --update --with gh` rebuilds the layer
+  and takes the latest release; `devenv --build --with gh` keeps the cached
+  layer and its version.
+- **`/opt/devenv/bin/gh`** calls `/usr/bin/gh` by absolute path. The package's
+  own command comes after the writable virtualenv in `PATH`, so without the
+  wrapper a package installed there could put another `gh` in front of it.
+- **`GH_NO_UPDATE_NOTIFIER=1`**: the version is the image's, as the agents'
+  are.
+- **No `run.conf`**: nothing changes in `docker run`.
+
+**One host to add to the allowlist first.** `--attach` uploads to
+`uploads.github.com`, which the default `allowlist.txt` does not list.
+`github.com` and `api.github.com` are listed already. Add the line to the
+allowlist the launcher uses — `allowlist.txt` beside it, or the file named by
+`DEVENV_ALLOWLIST_FILE` — before the session starts, since the list is read at
+start. Otherwise attachments fail with "connection refused"; the filter's
+counters show which rule refused them
+([Seeing what the filter rejected](#seeing-what-the-filter-rejected)).
+
+**Handing a session a token** is done from the host, for one running session.
+
+1. Create a token. The narrowest is a fine-grained personal access token with
+   only the repositories the work needs, **Pull requests: read and write**,
+   **Contents: read and write**, and a short expiry. gh accepts fine-grained,
+   classic and OAuth tokens for `--attach` and checks that your account has
+   write access to the repository; which token permissions the upload needs
+   is not documented, so the recipe includes Contents, and with Contents a
+   token can push. The recipe is not yet tried end to end: gh's own help
+   describes `--with-token` for classic tokens and favours `GH_TOKEN` for
+   fine-grained ones, which a running session cannot be given from outside.
+   Check the login and one `--attach` with a small image on a test pull
+   request before relying on it. A classic token with the scopes gh's help
+   names (`repo`, `read:org`, `gist`) is the documented route, but it reaches
+   every repository you can. An organization may have to approve a token
+   before it works on its repositories. Keep the token file outside the
+   directory you launch devenv from: that directory is `/app` in every
+   session.
+2. List the sessions with their full container IDs, take the ID from the
+   session's row, and use it for every command:
+
+   ```bash
+   docker ps --no-trunc --filter label=devenv \
+       --format '{{.ID}}  {{.Names}}  {{.Label "devenv.role"}}  {{.Label "devenv"}}'
+   id=...            # the ID from the session's row
+   token_file=...    # the token file, outside the launch directory
+   docker exec -i -u node "$id" gh auth login --with-token < "$token_file"
+   docker exec -u node "$id" gh auth status
+   ```
+
+   The ID, because a name is freed when its session ends and the next session
+   in the directory takes it: a command by ID fails rather than reach another
+   session. `-u node` matters: without it gh runs as root with the session's
+   `HOME=/home/node`, and leaves files there that the session cannot read.
+3. To take it back:
+   `docker exec -u node "$id" gh auth logout --hostname github.com`, then
+   revoke the token on GitHub or let it expire.
+
+**What "only after you hand it a token" covers.** devenv gives a session no
+GitHub credentials: none in the image, no volume for `~/.config/gh`, and no
+`GH_TOKEN` from `.env.local`, since the launcher passes the container a fixed
+set of variables. Two routes are outside its control: a token that is
+already readable in the project directory, and a device-code login
+(`gh auth login` without `--with-token`), which works only if you approve the
+code in your browser — handing over a token by another name.
+
+**What it does not protect.** With no keyring in the container, gh keeps the
+token in plain text in `~/.config/gh/hosts.yml`. Every process in the session
+can read it — Claude through any command, Codex and Antigravity too — and a
+session can keep a copy anywhere it can write, `/app` included. `gh auth
+logout` removes the account from `hosts.yml`, and the end of the session
+removes the container's own files, `hosts.yml` among them; a copy on a volume
+or in `/app` survives both. Only revoking the token, or its expiry, ends every
+copy. The limits that hold are the token's own: its repositories, its
+permissions, its expiry, and branch protection on the repositories. Hand a
+token to a session you are watching, and take it back when the work is done.
+
+**Claude Code asks before `gh` and `git push`.** The add-on installs
+`/etc/claude-code/managed-settings.d/50-devenv-gh.json` with `ask` rules for
+`gh` and for `git push`, also with options between `git` and `push`
+(`git -C <path> push`); `git push` is there because a token in the session can
+serve git over HTTPS too. A rule with a `*` before `push` also matches other
+git commands with the word `push` further on, a commit message for one, and
+asks for those as well. The rules prompt in auto mode as well, and "don't ask
+again" does not lift them: an allow rule in your own settings does not outrank
+a managed `ask`. What they do not cover:
+
+- **The command text only.** `/usr/bin/gh ...`, `sh -c 'gh ...'`, a script
+  that calls gh, or `curl` with the token do not match a rule.
+- **One prompt per Bash call**, however many commands the call holds.
+- **A `PermissionRequest` hook** in your settings can answer the prompt in your
+  place.
+- **A push inside `gh pr create`.** For a branch that is not on GitHub yet, gh
+  can push it through git, which no `git push` rule sees. Push the branch from
+  the host first, then name it: `gh pr create --head <branch> ...`.
+- **Another managed source.** By default, managed sources are first-wins: if
+  your organization delivers server-managed settings that set any policy,
+  Claude Code reads those and skips this file. `/status` shows the source in
+  force, `/permissions` the rules.
+
+Codex and Antigravity do not read these rules: their own approval settings
+decide whether they run gh.
+
+**Network.** Besides `uploads.github.com` above, gh needs `github.com` and
+`api.github.com`. GitHub's addresses can change during a session, and the
+filter refuses them from then on; see [Known limitations](#known-limitations).
+
+---
+
 ## Portability
 
 Built and run on WSL2 with Docker CE. This section is what is known about
@@ -1118,6 +1259,9 @@ account on most Linux installs, and the default on WSL2.
 - **`--host-port` opens TCP only, and only to services listening on the
   bridge.** A host service bound to `127.0.0.1` stays unreachable. See
   [Reaching services on the host](#reaching-services-on-the-host).
+- **A token handed to a gh session is readable by everything in it**, and a
+  session can keep a copy; only revoking the token, or its expiry, ends every
+  copy. See [The gh add-on](#the-gh-add-on).
 - **Add-on images do not follow the base on their own.** After
   `devenv --update` without `--with`, a session with an add-on runs the old
   agents until the add-on is rebuilt; the launcher warns. See
