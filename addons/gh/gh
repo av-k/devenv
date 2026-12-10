@@ -4,19 +4,25 @@
 Installed as /opt/devenv/bin/gh, root-owned and in PATH before every folder the
 session can write to, so every agent and script in the session that calls `gh`
 comes here. Everything outside OPERATIONS is
-refused before gh starts: merge, close, reopen, review, release, repository
-changes, `gh api`, `gh auth` except `status`, aliases and extensions. The host
-hands a token over with /usr/bin/gh itself. The PermissionRequest hook loads this
-file for the same rules. README "The gh add-on" has the reasons.
+refused before gh starts: close, reopen, review, release, repository
+changes, `gh api`, `gh auth` except `status`, aliases and extensions. A merge
+runs only for a repository and base branch the owner wrote into
+MERGE_POLICY_PATH from the host. The host hands a token over with /usr/bin/gh
+itself. The PermissionRequest hook loads this file for the same rules. README
+"The gh add-on" has the reasons.
 """
 
+import json
 import os
 import re
+import subprocess
 import sys
 
 GH_BINARY = "/usr/bin/gh"
 PROJECT_DIR = "/app"  # files for a PR body or an attachment must come from the project
 SECRETS_DIR = "/app/.secrets"  # never from here, even when a command names it
+# Root-owned, written from the host: one "OWNER/REPO BASE" per line. No file, no merge.
+MERGE_POLICY_PATH = "/etc/devenv/gh-merge"
 
 BOOL = "bool"
 TEXT = "text"
@@ -25,12 +31,17 @@ NUMBER = "number"
 HOST = "host"
 FILE = "file"
 ATTACH = "attach"  # a file, optionally followed by "#alt text"; the only flag that may repeat
+COMMIT = "commit"
 
 REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 NUMBER_PATTERN = re.compile(r"[0-9]+")
+COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
+BRANCH_PATTERN = re.compile(r"[A-Za-z0-9_./-]+")
 
-# No pager and no prompts, so no pager or editor the session configured ever starts
-GH_ENVIRONMENT = {"GH_PAGER": "cat", "GH_PROMPT_DISABLED": "1"}
+# No pager and no prompts, so no pager or editor the session configured ever starts; OWNER/REPO
+# always means github.com, whatever host the session set
+GH_ENVIRONMENT = {"GH_PAGER": "cat", "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com"}
+MAX_PULL_NUMBER_DIGITS = 9  # a larger number is no GraphQL Int, and gh would read it as a branch name
 
 REPO_FLAG = {"repo": ("R", REPO)}
 JSON_FLAGS = {"json": (None, TEXT), "jq": ("q", TEXT)}
@@ -58,7 +69,12 @@ OPERATIONS = {
                                "job": ("j", NUMBER)}, (), ()),
     ("run", "list"): (None, {**REPO_FLAG, **JSON_FLAGS, "branch": ("b", TEXT), "limit": ("L", NUMBER),
                              "workflow": ("w", TEXT)}, (), ()),
+    # A merge commit of exactly the head that was checked; no squash, rebase, --admin, --auto or
+    # branch deletion. The repository must be in MERGE_POLICY_PATH, the base is checked when it runs.
+    ("pr", "merge"): (NUMBER, {**REPO_FLAG, "merge": ("m", BOOL), "match-head-commit": (None, COMMIT)},
+                      ("repo", "merge", "match-head-commit"), ()),
 }
+MERGE = ("pr", "merge")
 
 
 class Refused(Exception):
@@ -69,6 +85,8 @@ class Refused(Exception):
 def main():
     try:
         argv = check(sys.argv[1:])
+        if tuple(argv[:2]) == MERGE and argv[2:] != ["--help"]:
+            check_merge_base(argv)
     except Refused as refusal:
         print(refusal, file=sys.stderr)
         return 1
@@ -99,6 +117,8 @@ def check(args):
     if "body" in values and "body-file" in values:
         raise Refused(operation, "--body together with --body-file")
     check_positionals(operation, positional_kind, positionals)
+    if key == MERGE and not merge_bases(values["repo"][0]):
+        raise Refused(operation, f"a merge in a repository that {MERGE_POLICY_PATH} does not list")
     argv = list(key)
     for name, given in values.items():
         argv += [f"--{name}" if value is True else f"--{name}={value}" for value in given]
@@ -146,6 +166,8 @@ def check_value(operation, name, kind, value):
         raise Refused(operation, f"--{name} other than a number")
     if kind == HOST and value != "github.com":
         raise Refused(operation, f"--{name} other than github.com")
+    if kind == COMMIT and not COMMIT_PATTERN.fullmatch(value):
+        raise Refused(operation, f"--{name} other than a full commit id")
     if kind == FILE:
         check_project_file(operation, name, value)
     if kind == ATTACH:
@@ -172,6 +194,44 @@ def check_positionals(operation, kind, positionals):
     if pattern is None or len(positionals) != 1 or not pattern.fullmatch(positionals[0]):
         expected = {NUMBER: "one number", REPO: "one OWNER/REPO"}.get(kind, "no argument")
         raise Refused(operation, f"arguments other than {expected}")
+
+
+def merge_bases(repo):
+    """The base branches the owner allows merges into for this repository; empty without a policy."""
+    try:
+        with open(MERGE_POLICY_PATH) as policy:
+            lines = policy.read().splitlines()
+    except OSError:
+        return set()
+    bases = set()
+    for line in lines:
+        fields = line.split()
+        if len(fields) == 2 and REPO_PATTERN.fullmatch(fields[0]) and BRANCH_PATTERN.fullmatch(fields[1]) \
+                and fields[0].lower() == repo.lower():
+            bases.add(fields[1])
+    return bases
+
+
+def check_merge_base(argv):
+    """Asks GitHub for the pull request's base and state; a merge runs only into an allowed base.
+
+    argv is the canonical form from check(): the flags as --name=value, the number last.
+    """
+    repo = next(arg.partition("=")[2] for arg in argv if arg.startswith("--repo="))
+    number = argv[-1]
+    if len(number) > MAX_PULL_NUMBER_DIGITS:
+        raise Refused("pr merge", "a pull request number that long")
+    try:
+        view = subprocess.run([GH_BINARY, "pr", "view", number, f"--repo={repo}", "--json=baseRefName,state,isDraft"],
+                              capture_output=True, text=True, env={**os.environ, **GH_ENVIRONMENT})
+        pull = json.loads(view.stdout) if view.returncode == 0 else {}
+    except (OSError, ValueError):
+        pull = {}
+    if not isinstance(pull, dict) or pull.get("state") != "OPEN" or pull.get("isDraft") is not False \
+            or not isinstance(pull.get("baseRefName"), str):
+        raise Refused("pr merge", "a pull request that is not open and ready, or one gh could not read,")
+    if pull["baseRefName"] not in merge_bases(repo):
+        raise Refused("pr merge", f"a merge into a base branch that {MERGE_POLICY_PATH} does not list")
 
 
 def is_inside(path, folder):

@@ -962,8 +962,9 @@ branch of its task, opens a pull request, comments on it and attaches
 screenshots to it. The image carries the program and no credentials: a session
 starts logged out and acts on GitHub as you only after you hand that one
 session a token. Even then it can do only what the add-on's list allows
-([What a session may do with gh](#what-a-session-may-do-with-gh)): merging,
-closing, reviewing and changing a repository are not on it.
+([What a session may do with gh](#what-a-session-may-do-with-gh)): closing,
+reviewing and changing a repository are not on it, and merging only where you
+allow it ([Letting a session merge](#letting-a-session-merge)).
 
 ```bash
 devenv --build --with gh
@@ -987,7 +988,7 @@ devenv --with gh claude
 - **The build fails** if the version is not a plain release (X.Y.Z), is below
   `GH_MIN_VERSION`, or one of the three commands has no `--attach`. It also
   starts the add-on's three programs once, and fails unless the wrapper
-  refuses `gh pr merge` with its own message, `devenv-push` refuses a call
+  refuses `gh pr merge` (no merge file in the image) with its own message, `devenv-push` refuses a call
   without arguments, and the autonomous-mode hook answers "allow" with a
   marker and nothing without one.
 - **It moves with the base.** `devenv --update --with gh` rebuilds the layer
@@ -1033,9 +1034,10 @@ The wrapper runs these operations and refuses every other one before gh starts.
 | `gh pr create` | `--repo`, `--head`, `--base`, `--title`, all four required; exactly one of `--body` and `--body-file`; `--attach` |
 | `gh pr edit N` | `--repo`, required; at least one of `--title`, `--body`, `--body-file`, `--attach`, not both `--body` and `--body-file` |
 | `gh pr comment N` | `--repo`, required; at least one of `--body`, `--body-file`, `--attach`, not both `--body` and `--body-file` |
+| `gh pr merge N` | `--repo`, `--merge`, `--match-head-commit` (a full commit id), all three required; only for a repository and base branch in `/etc/devenv/gh-merge` ([Letting a session merge](#letting-a-session-merge)) |
 
 `gh --version`, `gh --help` and `gh <operation> --help` run as well.
-Everything else is refused: `pr merge`, `pr close`, `pr reopen`, `pr review`,
+Everything else is refused: `pr merge` without your merge file, `pr close`, `pr reopen`, `pr review`,
 `pr ready`, `release`, the `repo` commands that change a repository, `gh api`,
 `gh auth` other than `status`, aliases, extensions, and every flag the table
 does not list, `--draft` among them: a pull request a session opens is a normal
@@ -1063,6 +1065,50 @@ one, so a review that runs on new pull requests runs on it.
 - **gh gets exactly what was checked.** The wrapper passes the arguments on in
   one form, every flag as `--name=value` and the number or the repository last,
   so gh cannot read them differently.
+
+### Letting a session merge
+
+By default no session merges. To let the sessions of one container merge pull
+requests into chosen base branches, write a merge file into the container from
+the host, one `OWNER/REPO BASE` per line:
+
+```bash
+id=...          # the session's full container ID, see "Handing a session a token"
+printf '%s\n' 'owner/repo develop' \
+    | docker exec -i -u root "$id" sh -c 'cat > /etc/devenv/gh-merge'
+```
+
+To end it: `docker exec -u root "$id" rm -f /etc/devenv/gh-merge`. It also ends
+with the container. Like the autonomous-mode marker, the file is root-owned in
+the root-owned `/etc/devenv`, so the session cannot write it.
+
+With the file, the wrapper runs `gh pr merge N --repo OWNER/REPO --merge
+--match-head-commit <commit id>` and nothing else:
+
+- **The repository must be listed** (the name is compared without case);
+  otherwise the call is refused before gh starts.
+- **The base is checked just before the merge.** The wrapper asks GitHub for
+  the pull request (`gh pr view N --repo OWNER/REPO --json
+  baseRefName,state,isDraft`, always on github.com) and refuses a pull request
+  that is not open, a draft, one gh cannot read, or one whose base branch the
+  file does not list for that repository. It is a snapshot: someone who changes
+  the base on GitHub in the second between the check and the merge is not seen;
+  the session itself cannot (`gh pr edit --base` is refused).
+- **A merge commit of the head that was checked.** `--merge` and a full
+  `--match-head-commit` are required, so GitHub refuses the merge when the
+  branch moved after the agent checked it. `--squash`, `--rebase`, `--admin`,
+  `--auto`, `--delete-branch`, `--subject` and `--body` are refused. On a base
+  that requires a merge queue, gh queues the pull request instead and the queue
+  chooses the method: list only bases without a merge queue.
+- **The autonomous mode approves by the command.** Its hook approves a merge
+  call for a listed repository without asking GitHub; the wrapper's base check
+  runs when the call does.
+- **Branch protection still decides.** A rule that requires an approving review
+  stops the merge, as it stops every merge with the token
+  ([What holds and what does not](#what-holds-and-what-does-not)).
+- **Every session of the container**, every agent in it, can merge while the
+  file is there; the autonomous mode approves an allowed merge without a prompt
+  for its one Claude session. Which agent merges is your project's rule.
 
 ### Pushing a branch: `devenv-push`
 

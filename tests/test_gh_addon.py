@@ -43,16 +43,23 @@ class WrapperTests(unittest.TestCase):
         (self.project / ".secrets").mkdir()
         for name in ("body.md", "shot.png", ".secrets/key"):
             (self.project / name).write_text("x")
-        for name, value in (("PROJECT_DIR", str(self.project)), ("SECRETS_DIR", str(self.project / ".secrets"))):
+        self.merge_policy = self.project / "gh-merge"
+        for name, value in (("PROJECT_DIR", str(self.project)), ("SECRETS_DIR", str(self.project / ".secrets")),
+                            ("MERGE_POLICY_PATH", str(self.merge_policy))):
             patcher = mock.patch.object(wrapper, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def run_gh(self, *args):
+    def run_gh(self, *args, pull=None, view=None):
+        """pull: the JSON `gh pr view` answers for the base check of a merge; view: its whole result."""
         stderr = io.StringIO()
+        if view is None:
+            view = subprocess.CompletedProcess([], 0, json.dumps(pull if pull is not None else {}), "")
         with mock.patch.object(wrapper.os, "execve") as execv, mock.patch.object(sys, "argv", ["gh", *args]), \
-                mock.patch.object(sys, "stderr", stderr):
+                mock.patch.object(sys, "stderr", stderr), \
+                mock.patch.object(wrapper.subprocess, "run", return_value=view) as run:
             status = wrapper.main()
+        self.view_call = run
         return status, execv, stderr.getvalue()
 
     def test_allowed_pr_create_reaches_gh_in_canonical_form(self):
@@ -85,6 +92,71 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 execv.assert_not_called()
                 self.assertIn("not allowed in a devenv session", message)
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+    OPEN_INTO_DEVELOP = {"baseRefName": "develop", "state": "OPEN", "isDraft": False}
+
+    def merge(self, *extra, repo="o/r", pull=None, view=None):
+        return self.run_gh("pr", "merge", "5", "-R", repo, "--merge", "--match-head-commit", self.SHA, *extra,
+                           pull=self.OPEN_INTO_DEVELOP if pull is None else pull, view=view)
+
+    def test_merge_is_refused_without_the_owners_policy(self):
+        status, execv, message = self.merge()
+        self.assertEqual(status, 1)
+        execv.assert_not_called()
+        self.assertIn("does not list", message)
+
+    def test_merge_of_a_listed_repository_into_its_base_reaches_gh(self):
+        self.merge_policy.write_text("other/repo main\nO/R develop\n")
+        status, execv, _ = self.merge()
+        self.assertIsNone(status)
+        self.assertEqual(execv.call_args.args[1], [wrapper.GH_BINARY, "pr", "merge", "--repo=o/r", "--merge",
+                                                   f"--match-head-commit={self.SHA}", "5"])
+        self.assertEqual(execv.call_args.args[2]["GH_HOST"], "github.com")
+        view_args, view_options = self.view_call.call_args
+        self.assertEqual(view_args[0], [wrapper.GH_BINARY, "pr", "view", "5", "--repo=o/r",
+                                        "--json=baseRefName,state,isDraft"])
+        self.assertEqual(view_options["env"]["GH_HOST"], "github.com")
+
+    def test_merge_into_another_base_or_of_a_pull_request_not_open_is_refused(self):
+        self.merge_policy.write_text("o/r develop\n")
+        for pull in ({**self.OPEN_INTO_DEVELOP, "baseRefName": "main"}, {**self.OPEN_INTO_DEVELOP, "state": "MERGED"},
+                     {**self.OPEN_INTO_DEVELOP, "isDraft": True}, {}, {"baseRefName": "develop"},
+                     {"baseRefName": "develop", "state": "OPEN"}, {**self.OPEN_INTO_DEVELOP, "baseRefName": None},
+                     [self.OPEN_INTO_DEVELOP]):
+            with self.subTest(pull=pull):
+                status, execv, _ = self.merge(pull=pull)
+                self.assertEqual(status, 1)
+                execv.assert_not_called()
+        for view in (subprocess.CompletedProcess([], 1, json.dumps(self.OPEN_INTO_DEVELOP), "error"),
+                     subprocess.CompletedProcess([], 0, "not json", "")):
+            with self.subTest(view=view):
+                self.assertEqual(self.merge(view=view)[0], 1)
+
+    def test_merge_help_and_overlong_numbers(self):
+        self.merge_policy.write_text("o/r develop\n")
+        status, execv, _ = self.run_gh("pr", "merge", "--help")
+        self.assertIsNone(status)
+        self.assertEqual(execv.call_args.args[1], [wrapper.GH_BINARY, "pr", "merge", "--help"])
+        status, execv, _ = self.run_gh("pr", "merge", "1234567890", "-R", "o/r", "--merge", "--match-head-commit",
+                                       self.SHA, pull=self.OPEN_INTO_DEVELOP)
+        self.assertEqual(status, 1)
+        execv.assert_not_called()
+
+    def test_merge_needs_a_merge_commit_of_the_checked_head_and_nothing_else(self):
+        self.merge_policy.write_text("o/r develop\n")
+        for args in (["pr", "merge", "5", "-R", "o/r", "--match-head-commit", self.SHA],
+                     ["pr", "merge", "5", "-R", "o/r", "--merge"],
+                     ["pr", "merge", "5", "--merge", "--match-head-commit", self.SHA],
+                     ["pr", "merge", "5", "-R", "o/r", "--merge", "--match-head-commit", self.SHA[:7]]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_gh(*args, pull=self.OPEN_INTO_DEVELOP)[0], 1)
+        for extra in (["--squash"], ["--rebase"], ["--admin"], ["--auto"], ["-d"], ["--delete-branch"],
+                      ["--body", "x"], ["--subject", "x"], ["--merge"], [f"--match-head-commit={self.SHA}"],
+                      ["-R", "o/r"], ["6"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.merge(*extra)[0], 1)
+        self.assertEqual(self.merge(repo="o/x")[0], 1)
 
     def test_flags_outside_the_policy_are_refused(self):
         for args in (["auth", "status", "--show-token"], ["auth", "status", "-h", "example.com"],
