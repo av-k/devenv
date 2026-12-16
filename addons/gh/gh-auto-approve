@@ -5,14 +5,19 @@ Claude Code asks before every `gh` and `devenv-push` call (managed ask rules). T
 let one session run them without prompts, the owner writes
 "<end time in epoch seconds> <session id>" into MARKER_PATH from the host. Until
 that time, this hook approves that session's calls, and only calls the gh wrapper
-would run anyway. It never denies: with no answer, Claude Code asks as usual. The
-session user cannot create or change MARKER_PATH: it is a root-owned file in a
-root-owned folder.
+would run anyway. In the same window it refuses, with a reason the agent reads, a
+call that runs gh or devenv-push in any other form (shell syntax around it, a form
+the wrapper refuses): the agent runs it again as one plain call and the owner is
+not asked. With no valid marker for the session it never answers, and Claude Code
+asks as usual. The session user cannot create or change MARKER_PATH: it is a
+root-owned file in a root-owned folder.
 """
 
 import importlib.machinery
 import importlib.util
 import json
+import os
+import re
 import shlex
 import sys
 import time
@@ -22,20 +27,87 @@ GH_WRAPPER_PATH = "/opt/devenv/bin/gh"
 # Any of these, even inside quotes, leaves the call to the prompt: Bash would run or expand
 # something else than the plain words checked here
 SHELL_SYNTAX = set(";&|<>()$`\\\n*?[]{}~")
+TOOLS = {"gh", "devenv-push"}
+# a token made of these ends a command, so the next word is the first word of a new one
+SEPARATOR_CHARS = ";&|()`"
 ALLOW = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+PLAIN_CALL_RULE = (
+    "while the owner's autonomous mode is on, run gh and devenv-push as ONE plain command in its own Bash call, "
+    "with nothing before or after it: no cd, sleep, ;, &&, |, >, 2>&1 or $( ), and none of "
+    "( ) [ ] { } * ? ~ $ ` \\ or a new line, even inside quotes (put long text into a --body-file in the project). "
+    "To wait, make a separate Bash call such as sleep 120. Then run the call again as a plain command."
+)
+
+
+def deny(reason):
+    return {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                   "decision": {"behavior": "deny", "message": f"devenv gh add-on: {reason}"}}}
 
 
 def main():
     event = json.load(sys.stdin)
-    if is_approved(event):
-        json.dump(ALLOW, sys.stdout)
+    answer = decide(event)
+    if answer is not None:
+        json.dump(answer, sys.stdout)
     return 0
 
 
-def is_approved(event):
-    if event.get("tool_name") != "Bash" or not command_allowed(event.get("tool_input", {}).get("command", "")):
-        return False
-    return marker_allows(event.get("session_id"))  # last, so a marker removed meanwhile counts
+def decide(event):
+    """ALLOW, a deny with its reason, or None: no answer, Claude Code asks the owner."""
+    if event.get("tool_name") != "Bash":
+        return None
+    command = event.get("tool_input", {}).get("command", "")
+    if command_allowed(command):
+        answer = ALLOW
+    else:
+        reason = refusal_reason(command)
+        if reason is None:
+            return None
+        answer = deny(reason)
+    return answer if marker_allows(event.get("session_id")) else None  # last, so a marker removed meanwhile counts
+
+
+def refusal_reason(command):
+    """Why a call that runs gh or devenv-push is not one the hook allows; None when it runs neither."""
+    if not any(word in TOOLS for word in command_words(command)):
+        return None
+    if SHELL_SYNTAX & set(command):
+        return PLAIN_CALL_RULE
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return PLAIN_CALL_RULE
+    if words[:1] == ["devenv-push"]:
+        return "devenv-push takes exactly two arguments: <repository folder> <branch>."
+    if words[:1] == ["gh"]:
+        wrapper = load_wrapper()
+        try:
+            wrapper.check(words[1:])
+        except wrapper.Refused as refusal:
+            return f"{refusal}. The wrapper refuses it before gh starts: use an allowed form, or leave it to the owner."
+    return PLAIN_CALL_RULE  # a # outside quotes, or the tool is not the first word
+
+
+def command_words(command):
+    """The first word of every command in the line, as a plain tokenizer sees them (path dropped).
+
+    A line of a here-document that starts with gh counts too: the agent is then asked to split a
+    call that was none, which costs one retry and runs nothing.
+    """
+    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=SEPARATOR_CHARS)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # an open quote: split at the separators and blanks instead
+        tokens = [token for token in re.split(r"([;&|()`]+|\s+)", command) if token and not token.isspace()]
+    words, starts = [], True
+    for token in tokens:
+        if set(token) <= set(SEPARATOR_CHARS):
+            starts = True
+        elif starts:
+            words.append(os.path.basename(token))
+            starts = False
+    return words
 
 
 def marker_allows(session_id):

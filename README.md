@@ -1176,12 +1176,18 @@ words:
   runs;
 - `devenv-push <folder> <branch>`.
 
-A call with any shell syntax in it — `;`, `&`, `|`, `<`, `>`, `(`, `)`, `$`,
-a backquote, a backslash, a new line, `*`, `?`, `[`, `]`, `{`, `}`, `~`, quoted
-or not, or a `#` outside quotes — is asked as usual, and so is
-everything else, `git push` included. The hook reads the marker last, just
-before it answers. The hook never refuses: with no
-answer from it, Claude Code asks. Another Claude session in the same container
+A call that runs `gh` or `devenv-push` in any other form is refused by the hook
+in the same window, with a reason the agent reads, and the agent runs it again
+as one plain call; you are not asked. That covers any shell syntax in the call —
+`;`, `&`, `|`, `<`, `>`, `(`, `)`, `$`, a backquote, a backslash, a new line,
+`*`, `?`, `[`, `]`, `{`, `}`, `~`, quoted or not, or a `#` outside quotes, so
+also `sleep 60; gh …`, `cd … && gh …` and `devenv-push … 2>&1 | tail` — and a
+call the wrapper refuses. The hook finds such a call by the first word of each
+command in the line; a here-document line that starts with `gh` also counts,
+which costs the agent one retry and runs nothing. Everything else, `git push`
+included, is asked as usual. The hook reads the marker last, just before it
+answers; without a valid marker for the session it never answers, and Claude
+Code asks. Another Claude session in the same container
 has another ID and is asked as usual. The session cannot write the marker: it
 is a root-owned file in the root-owned `/etc/devenv`. Codex and Antigravity do
 not run Claude Code's hooks: their own approval settings decide.

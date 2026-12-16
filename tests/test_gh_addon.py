@@ -242,14 +242,37 @@ class AutoApproveHookTests(unittest.TestCase):
                 self.marker.write_text(content)
                 self.assertIsNone(self.answer(command))
 
-    def test_no_answer_for_shell_syntax_or_a_call_the_wrapper_refuses(self):
+    def test_in_the_window_another_form_of_a_call_is_refused_with_the_reason(self):
         self.marker.write_text("2000 session-1")
-        for command in ("gh pr view 12 -R o/r; rm -rf x", "gh pr view 12 -R o/r | cat",
-                        "gh pr list -R o/r --jq '.[] | .title'", "echo $(gh pr view 12 -R o/r)",
-                        "gh pr comment 12 -R o/r --body 'a;b'", "gh pr merge 12 -R o/r", "/usr/bin/gh pr view 12",
-                        "devenv-push /app/x", "devenv-push /app/x b c", "gh pr view 12 -R 'o/r",
-                        "gh pr list -R o/r --author ~", "gh pr list -R o/r --head KD-*",
-                        "gh pr list -R o/r --author #x"):
+        plain = "ONE plain command"
+        for command, reason in (
+                ("gh pr view 12 -R o/r; rm -rf x", plain), ("gh pr view 12 -R o/r | cat", plain),
+                ("sleep 60; gh run list -R o/r --branch b", plain), ("cd /app/x && gh pr view 12 -R o/r", plain),
+                ("devenv-push /app/x b 2>&1 | tail -5", plain), ("cd /app/x\ngh pr view 12 -R o/r", plain),
+                ("gh pr list -R o/r --jq '.[] | .title'", plain), ("echo $(gh pr view 12 -R o/r)", plain),
+                ("gh pr comment 12 -R o/r --body 'a;b'", plain), ("gh pr create --title 'feat(x): y'", plain),
+                ("gh pr view 12 -R 'o/r", plain), ("gh pr list -R o/r --author ~", plain),
+                ("gh pr list -R o/r --head KD-*", plain), ("gh pr list -R o/r --author #x", plain),
+                ("/usr/bin/gh pr view 12", plain), ("gh pr merge 12 -R o/r", "is not allowed in a devenv session"),
+                ("devenv-push /app/x", "exactly two arguments"), ("devenv-push /app/x b c", "exactly two arguments")):
+            with self.subTest(command=command):
+                decision = self.answer(command)["hookSpecificOutput"]["decision"]
+                self.assertEqual(decision["behavior"], "deny")
+                self.assertIn(reason, decision["message"])
+                self.assertNotIn("interrupt", decision)
+
+    def test_no_answer_for_another_form_outside_the_window_or_for_another_session(self):
+        command = "sleep 60; gh run list -R o/r --branch b"
+        self.assertIsNone(self.answer(command))
+        self.marker.write_text("2000 session-2")
+        self.assertIsNone(self.answer(command))
+        self.marker.write_text("2000 session-1")
+        self.assertIsNone(self.answer(command, now=2000))
+
+    def test_no_answer_for_a_call_that_runs_neither_tool(self):
+        self.marker.write_text("2000 session-1")
+        for command in ("grep -n gh notes.md", "git log --grep gh", "cat a | head -3", "echo 'gh pr view 1'",
+                        "python3 -c 'print(1)'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.answer(command))
 
