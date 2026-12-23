@@ -118,7 +118,11 @@ COPY --chown=0:0 --chmod=0444 managed-settings.json /etc/claude-code/managed-set
 # runs gh for an allowed operation and refuses a forbidden one with its own
 # message, devenv-push refuses a call without arguments, and the hook answers
 # "allow" only while a marker names the session. The test marker is removed
-# in the same step, so the image carries none.
+# in the same step, so the image carries none. A login shell of the session's
+# user must find the wrapper and devenv-push as well: /etc/profile sets a PATH
+# of its own, and the base puts the image's PATH back in /etc/profile.d.
+# Without that file `gh` in `bash -lc` is /usr/bin/gh, past the list of allowed
+# operations. Checked as node, in bash and in sh.
 RUN /opt/devenv/bin/gh --version >/dev/null \
     && refusal="$(/opt/devenv/bin/gh pr merge 1 2>&1 >/dev/null || true)" \
     && case "${refusal}" in *"is not allowed in a devenv session"*) ;; \
@@ -135,4 +139,13 @@ RUN /opt/devenv/bin/gh --version >/dev/null \
            echo "gh-auto-approve: answered without a marker: ${without_marker}" >&2; exit 1; \
        fi \
     && case "${with_marker}" in *'"allow"'*) ;; \
-           *) echo "gh-auto-approve: no allow with a marker: '${with_marker}'" >&2; exit 1 ;; esac
+           *) echo "gh-auto-approve: no allow with a marker: '${with_marker}'" >&2; exit 1 ;; esac \
+    && for shell in bash sh; do \
+           for name in gh devenv-push; do \
+               if ! setpriv --reuid=node --regid=node --init-groups -- \
+                       "${shell}" -lc 'test "$(command -v "${0##*/}")" = "$0"' "/opt/devenv/bin/${name}"; then \
+                   echo "login ${shell}: ${name} is not /opt/devenv/bin/${name}" >&2; \
+                   exit 1; \
+               fi; \
+           done; \
+       done

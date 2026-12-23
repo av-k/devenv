@@ -1306,7 +1306,10 @@ What they do not cover:
 
 Codex and Antigravity do not read these rules: their own approval settings
 decide whether they run gh. The wrapper and `devenv-push` apply to them as to
-Claude.
+Claude, also in a login shell (`bash -lc`) with the startup files the image
+ships: `/etc/profile` sets a `PATH` of its own there, and
+`/etc/profile.d/devenv-path.sh` puts the image's `PATH` back for the session's
+user, so `gh` is still the wrapper and not `/usr/bin/gh`.
 
 **Network.** Besides `uploads.github.com` above, gh needs `github.com` and
 `api.github.com`. GitHub's addresses can change during a session, and the

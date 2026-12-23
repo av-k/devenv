@@ -174,6 +174,38 @@ RUN python3 -m venv /opt/devenv/venv \
 # are the venv's rather than the system's.
 ENV PATH=/opt/devenv/bin:/home/node/.local/bin:/opt/devenv/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# A login shell does not keep that PATH: /etc/profile sets one of its own, and
+# an agent may run its commands in a login shell (`bash -lc`). There the
+# wrappers were not found: `gh` was /usr/bin/gh, without the list of allowed
+# operations of the gh add-on, and python3 was the system's. /etc/profile reads
+# profile.d after it sets its PATH, so this file puts the line above back for
+# the session's user. It holds the PATH as it is at this point of the build: an
+# image on top that changes PATH has to write the file again. root keeps the
+# PATH of /etc/profile, without the venv that the session can write. Root-owned
+# and read-only, like the wrappers.
+#
+# ~/.profile runs after it and puts ~/.local/bin in front again, so in a login
+# shell `claude`, `codex` and `agy` are the real binaries, without the identity
+# wrapper; the wrappers of the add-ons have other names.
+#
+# The checks run as node, in bash and in sh, and compare inside the login
+# shell, so a line that a startup file prints cannot pass for a path. They fail
+# the build rather than the first session.
+RUN printf 'if [ "$(id -u)" -ne 0 ]; then\n    PATH="%s"\n    export PATH\nfi\n' "${PATH}" \
+        > /etc/profile.d/devenv-path.sh \
+    && chmod 0444 /etc/profile.d/devenv-path.sh \
+    && for shell in bash sh; do \
+           for want in /opt/devenv/bin/agent-identity \
+                       /opt/devenv/venv/bin/python3 \
+                       /opt/devenv/venv/bin/pip; do \
+               if ! setpriv --reuid=node --regid=node --init-groups -- \
+                       "${shell}" -lc 'test "$(command -v "${0##*/}")" = "$0"' "${want}"; then \
+                   echo "login ${shell}: ${want##*/} is not ${want}" >&2; \
+                   exit 1; \
+               fi; \
+           done; \
+       done
+
 WORKDIR /app
 
 # Starts as root only long enough to apply the egress filter, then drops to
