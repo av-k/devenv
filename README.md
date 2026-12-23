@@ -368,6 +368,73 @@ push happens from the host, after you have read the diff.
 
 ---
 
+## Shared git hooks
+
+A project may have a rule that every agent has to follow when it commits,
+whatever the agent's own settings can do. The image therefore points git at one
+hook folder for every repository, `/opt/devenv/githooks`, with
+`core.hooksPath` set in `GIT_CONFIG_PARAMETERS`, the variable `git -c` itself
+writes. That wins over a repository's own `core.hooksPath`, and nothing is
+written to any `.git/config`, so git on the host behaves as before. It is one
+variable, so an agent that filters variables by name takes it away as a whole
+or not at all.
+
+A project puts its checks in `/app/.agents/guard/git/`, each an executable file
+named after its hook, for example `commit-msg`. `DEVENV_PROJECT_GITHOOKS` names
+another folder for the checks; the image's build check and the tests use it. For
+every hook git calls, the image runs:
+
+1. the repository's own hook, from `.git/hooks` or from its local
+   `core.hooksPath`. It gets the same arguments, working directory, input and
+   output, and the environment as git set it. Its `$0` is the path of the hook's
+   own file, sometimes absolute where git alone gives a relative one. A hook
+   that asks git for the hook folder (`git rev-parse --git-path hooks`) gets the
+   shared folder, so a hook installer started in a session may fail. If the hook
+   fails, the call ends with its exit code;
+2. then the project's check of the same name, if there is one, with the same
+   arguments and no input. It runs last, so it sees the commit message that the
+   repository's hook leaves.
+
+The names linked are `applypatch-msg`, `pre-applypatch`, `post-applypatch`,
+`pre-commit`, `pre-merge-commit`, `prepare-commit-msg`, `commit-msg`,
+`post-commit`, `pre-rebase`, `post-checkout`, `post-merge`, `pre-push`,
+`pre-auto-gc`, `post-rewrite` and `sendemail-validate`. A repository's own hook
+under any other name **does not run in a session**: `push-to-checkout`,
+`proc-receive`, `pre-receive`, `update`, `post-receive`, `post-update`,
+`reference-transaction`, `post-index-change`, `fsmonitor-watchman` and `p4-*`.
+The `Dockerfile` says why.
+
+Differences from plain git:
+
+- a hook file without a `#!` line is run by bash, git alone runs it with
+  `/bin/sh`;
+- `git hook run <name>` for a linked name answers 0 when the repository has no
+  such hook, git alone answers 1;
+- when a program rewrote `GIT_CONFIG_PARAMETERS` so that the image's entry is not
+  at its start, the repository's hook is looked up without the `-c` options of
+  the caller.
+
+How each way into the container behaves:
+
+| Way in | Runs as | Project checks |
+| --- | --- | --- |
+| the launcher (`devenv`) | `node` | yes |
+| `docker exec` | root | no: the session can write `/app`, so root runs none of its checks |
+| `docker exec -u node` | `node` | yes, as in a session |
+
+This is a guard against mistakes, not a security boundary. It does not stop:
+
+- `git -c core.hooksPath=...`, an unset variable, a program that clears the git
+  environment (`devenv-push` does so on purpose) or replaces
+  `GIT_CONFIG_PARAMETERS`;
+- commits made without the commit hooks: `git commit-tree`, `git stash`,
+  `git subtree`, tags, a fast-forward, a library that writes objects itself, a
+  clean merge commit that `git rebase -r` makes again;
+- a line typed in the editor of `git commit --no-verify`: no hook runs after
+  the editor.
+
+---
+
 ## Updating agents
 
 Every agent installs its latest release when the image is built, and the image

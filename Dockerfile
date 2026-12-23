@@ -206,6 +206,63 @@ RUN printf 'if [ "$(id -u)" -ne 0 ]; then\n    PATH="%s"\n    export PATH\nfi\n'
            done; \
        done
 
+# One git hook folder for every repository, so that a project's rule about
+# commits holds for any agent, without a hook of that agent's own. The
+# dispatcher is linked under each hook name; it runs the repository's own hook,
+# which git no longer runs itself, and then the project check of the same name -
+# see "Shared git hooks" in README.md. Root-owned and unwritable, like the
+# wrappers.
+#
+# Some names are left out on purpose, and a repository's own hook under one of
+# them does not run in a session:
+#  - push-to-checkout and proc-receive: a hook file under these names changes
+#    what git does, even when it only passes the call on;
+#  - pre-receive, update, post-receive, post-update: the rest of the receiving
+#    side of a push;
+#  - reference-transaction, post-index-change: they would run on every write of
+#    a ref or of the index;
+#  - fsmonitor-watchman: git takes its path from core.fsmonitor;
+#  - p4-*: for git p4 alone.
+COPY githooks/dispatch /opt/devenv/githooks/dispatch
+RUN chmod 0555 /opt/devenv/githooks/dispatch \
+    && for hook in applypatch-msg pre-applypatch post-applypatch pre-commit \
+                   pre-merge-commit prepare-commit-msg commit-msg post-commit \
+                   pre-rebase post-checkout post-merge pre-push pre-auto-gc \
+                   post-rewrite sendemail-validate; do \
+           ln -s dispatch "/opt/devenv/githooks/${hook}" || exit 1; \
+       done \
+    && chown -R root:root /opt/devenv/githooks \
+    && chmod a-w /opt/devenv/githooks
+
+# Through the environment rather than a config file: this wins over a
+# core.hooksPath that a repository sets for itself, and writes nothing into any
+# repository, so the host never sees it. GIT_CONFIG_PARAMETERS is the variable
+# `git -c` writes, and one variable on purpose: an agent that filters variables
+# by name ("KEY") would leave git a GIT_CONFIG_COUNT without its
+# GIT_CONFIG_KEY_0, and git then fails every command.
+ENV GIT_CONFIG_PARAMETERS="'core.hooksPath'='/opt/devenv/githooks'"
+
+# One commit, as node, must run the repository's own hook and then the project
+# check. Git runs both at the top of the work tree, so each writes one level up.
+# It fails the build rather than the first session.
+RUN setpriv --reuid=node --regid=node --init-groups -- sh -c '\
+    dir="$(mktemp -d)" \
+    && git init -q "${dir}/repo" \
+    && mkdir -p "${dir}/checks" "${dir}/repo/.git/hooks" \
+    && printf "#!/bin/sh\necho own >> ../order\n" > "${dir}/repo/.git/hooks/commit-msg" \
+    && printf "#!/bin/sh\necho project >> ../order\n" > "${dir}/checks/commit-msg" \
+    && chmod +x "${dir}/repo/.git/hooks/commit-msg" "${dir}/checks/commit-msg" \
+    && GIT_AUTHOR_NAME=build GIT_AUTHOR_EMAIL=build@devenv.local \
+       GIT_COMMITTER_NAME=build GIT_COMMITTER_EMAIL=build@devenv.local \
+       DEVENV_PROJECT_GITHOOKS="${dir}/checks" \
+       git -C "${dir}/repo" commit -q --allow-empty -m build \
+    && order="$(tr "\n" " " < "${dir}/order")" \
+    && if [ "${order}" != "own project " ]; then \
+           echo "githooks: a commit ran \"${order}\", not the own hook and then the project check" >&2; \
+           exit 1; \
+       fi \
+    && rm -rf "${dir}"'
+
 WORKDIR /app
 
 # Starts as root only long enough to apply the egress filter, then drops to

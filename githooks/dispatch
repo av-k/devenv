@@ -1,0 +1,67 @@
+#!/bin/bash -p
+# The one hook folder of every repository in a session. The image sets
+# core.hooksPath to it in GIT_CONFIG_PARAMETERS, the variable `git -c` writes,
+# and links this program there under each hook name. git no longer runs the
+# repository's own hook then, so this program does, and after it the project
+# check of the same name.
+#
+# -p: bash reads no $BASH_ENV, so the hooks get the caller's environment.
+# devenv_: a variable that the caller exported stays exported when a script sets
+# it, so a short name such as `name` would reach the hooks with a new value.
+
+devenv_name=${0##*/}
+devenv_check=${DEVENV_PROJECT_GITHOOKS:-/app/.agents/guard/git}/${devenv_name}
+
+# The hook git would run without the image's override: a local core.hooksPath,
+# else <git dir>/hooks. A failed lookup means there is none. Only the image's
+# entry, for the folder this program was called through, is cut from the start
+# of the variable, so a caller's `git -c` options still count. No blank may stay
+# in front: git ends with an error on it. The hooks get the variable unchanged.
+devenv_entry="'core.hooksPath'='${0%/*}'"
+devenv_others=${GIT_CONFIG_PARAMETERS-}
+if [[ "${devenv_others} " == "${devenv_entry} "* ]]; then
+    devenv_others=${devenv_others#"${devenv_entry}"}
+    devenv_others=${devenv_others# }
+fi
+look_up() {
+    GIT_CONFIG_PARAMETERS=$1 git rev-parse --git-path "hooks/${devenv_name}" 2>/dev/null
+}
+devenv_own=$(look_up "${devenv_others}") || devenv_own=
+# The variable may name this folder in a form that is not cut above, or git may
+# reject what is left of it. Then ask without the variable: the lookup loses the
+# caller's `git -c` options, but the repository's hook still runs.
+if [[ -z ${devenv_own} || ${devenv_own} -ef $0 ]]; then
+    devenv_own=$(look_up "")
+fi
+# git answers without a slash for core.hooksPath=., and bash would search PATH.
+[[ ${devenv_own} == */* ]] || devenv_own=./${devenv_own}
+# git reads a relative hook folder from its own working directory. For
+# `git worktree add` that is the checkout the command was started in, while
+# this hook runs in the new working tree. Only git's folder means this: another
+# program that runs a hook has chosen the folder of the hook itself.
+read -r devenv_parent 2>/dev/null </proc/${PPID}/comm
+if [[ ${devenv_own} != /* && ${devenv_parent-} == git* && ! /proc/${PPID}/cwd -ef . ]]; then
+    devenv_caller=$(cd -P "/proc/${PPID}/cwd" 2>/dev/null && pwd) && devenv_own=${devenv_caller}/${devenv_own}
+fi
+# -ef: a repository whose own hook folder is this one would call itself forever.
+[[ -f ${devenv_own} && -x ${devenv_own} && ! ${devenv_own} -ef $0 ]] || devenv_own=
+
+# execfail: a hook that cannot start must not end this shell without a word.
+shopt -s execfail
+hand_over() {
+    exec "$@"
+    echo "devenv githooks: cannot run $1" >&2
+    exit 126
+}
+
+# No project check for root: the session can write the project folder.
+if (( EUID == 0 )) || [[ ! -f ${devenv_check} || ! -x ${devenv_check} || ${devenv_check} -ef $0 ]]; then
+    [[ -n ${devenv_own} ]] || exit 0
+    hand_over "${devenv_own}" "$@"
+fi
+
+if [[ -n ${devenv_own} ]]; then
+    "${devenv_own}" "$@" || exit
+fi
+# The project check comes last, so it sees the message the own hook leaves.
+hand_over "${devenv_check}" "$@" </dev/null
