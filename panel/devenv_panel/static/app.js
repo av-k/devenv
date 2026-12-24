@@ -26,7 +26,7 @@ const ANSWERABLE_KINDS = ['choice', 'confirm', 'text', 'note'];
 const LIST_GROUPS = ['waiting', 'sent', 'later', 'lost'];
 const GROUP_TITLES = { waiting: 'groupWaiting', sent: 'groupSent', later: 'groupLater', lost: 'groupLost' };
 // Control characters and direction marks: the panel refuses an answer text that holds one.
-const FORBIDDEN_TEXT_CHARS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const FORBIDDEN_TEXT_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 
 const view = {
   token: null,

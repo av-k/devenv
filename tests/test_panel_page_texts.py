@@ -14,7 +14,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import board, cards  # noqa: E402
+from devenv_panel import board, cards, safe_read  # noqa: E402
 
 STATIC = REPOSITORY / "panel" / "devenv_panel" / "static"
 UNITS = sorted(path.stem for path in (STATIC / "units").glob("*.js"))
@@ -29,6 +29,10 @@ HELP_VALUES = {"maxOptions"}
 HOST_RUN_FIELDS = {"script", "workspace"}
 # What the state object can say about the data of a unit.
 UNIT_PROBLEMS = {"failed", "slow", "too-big", "not-read", "cut"}
+# The words of a status file of a session.
+REPORT_STATES = {"ok", "warn", "fail", "running"}
+# The commands of the helper that a tool of the workspace calls.
+HELPER_COMMANDS = ("`panel-addon switch ID`", "`panel-addon report ID STATE [SUMMARY]`")
 MARKERS = ("<!-- unit styles -->", "<!-- unit scripts -->")
 # Names of the core's script and of the whole page, and the ways out of a node: a unit works in its `root` and with its
 # `panel` only.
@@ -235,7 +239,9 @@ class PageTextsTest(unittest.TestCase):
             sections = {section["id"]: "\n".join(texts_of(section["parts"])) for section in texts["sections"]}
             for stage in self.units["conveyor"][0][language]["stations"].values():
                 self.assertIn(f"{stage}: ", sections["conveyor"], language)
-            self.assertIn(self.units["addons"][0][language]["builtIn"]["inbox"]["title"], sections["addons"], language)
+            addons = self.units["addons"][0][language]
+            for name in (addons["builtIn"]["inbox"]["title"], addons["positionDefault"], *HELPER_COMMANDS):
+                self.assertIn(name, sections["addons"], language)
 
     def test_should_know_the_words_and_the_limits_of_the_panel(self):
         conveyor = self.units["conveyor"][0]["en"]
@@ -244,11 +250,31 @@ class PageTextsTest(unittest.TestCase):
         self.assertEqual(set(conveyor["waiting"]), set(board.WAITING_PARTIES))
         self.assertEqual(set(self.english["closing"]), set(cards.CLOSING_REASONS))
         self.assertEqual(set(self.english["unitProblems"]), UNIT_PROBLEMS)
+        self.assertLessEqual({"no-such-switch", "description-changed"}, set(self.english["errors"]))
         most_options = max(most for _, most in cards.OPTION_COUNTS.values())
         self.assertIn(f"const MAX_OPTIONS = {most_options};", self.units["help"][1])
         self.assertIn(f"const MAX_ANSWER_TEXT_CHARS = {cards.MAX_ANSWER_TEXT_CHARS};", self.script)
         kinds = re.search(r"const ANSWERABLE_KINDS = \[(.*)\];", self.script).group(1)
         self.assertEqual(json.loads(f"[{kinds}]".replace("'", '"')), list(cards.ANSWERABLE_KINDS))
+
+    def test_should_say_the_state_of_a_report_with_a_sign_of_its_own_and_a_word(self):
+        for language, texts in self.units["addons"][0].items():
+            states = texts["reportStates"]
+            self.assertEqual(set(states), REPORT_STATES, language)
+            self.assertEqual(len({text.split()[0] for text in states.values()}), len(REPORT_STATES), language)
+            for text in states.values():
+                self.assertRegex(text, r"^\W \w", language)
+
+    def test_should_name_the_default_position_where_it_is_the_only_one_left(self):
+        for language, texts in self.units["addons"][0].items():
+            for key in ("goneWhat", "unreadWhat", "switchGone"):
+                self.assertIn(texts["positionDefault"], texts[key], (language, key))
+
+    def test_should_have_a_text_for_every_problem_of_a_refused_file(self):
+        own = {"bad-json", "invalid", "bad-name", "too-many", "reserved-id", "newer-format"}
+        problems = set(safe_read.PROBLEMS) | own
+        for language, texts in self.units["addons"][0].items():
+            self.assertEqual(problems - set(texts["problems"]), set(), language)
 
     def test_should_link_only_to_parts_that_are_there(self):
         scripts = self.script + "".join(script for _, script in self.units.values())

@@ -169,8 +169,8 @@ def listen(state, folder, workspace, options):
     try:
         panel.announce()
     except (OSError, safe_read.Refused) as error:
-        print(f"devenv panel: cannot write settings/capabilities.json, so new cards may name no agent: {error}",
-              file=sys.stderr)
+        print("devenv panel: cannot write settings/capabilities.json, so new cards may name no agent and tools may "
+              f"not report: {error}", file=sys.stderr)
     return made
 
 

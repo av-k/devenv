@@ -264,27 +264,39 @@ RUN setpriv --reuid=node --regid=node --init-groups -- sh -c '\
     && rm -rf "${dir}"'
 
 # owner-ask: how an agent puts a question on the owner panel of the host and
-# takes the answer. cards.py holds the limits and checks of a card. The panel
-# loads the same file from the clone, so after a change to it the image has to
-# be built again. Root-owned and unwritable, like the wrappers: a session must
-# not change the checks it is held to. The modes are set here, not taken from
-# the clone, where they depend on the umask.
+# takes the answer. panel-addon: how a tool reads its switch on that panel and
+# reports its state to it. cards.py and reports.py hold the limits and checks of
+# a card and of a report. The panel loads the same files from the clone, so after
+# a change to them the image has to be built again. session_side.py is what the
+# two programs share. Root-owned and unwritable, like the wrappers: a session
+# must not change the checks it is held to. The modes are set here, not taken
+# from the clone, where they depend on the umask.
 #
 # After the git hooks and not beside the other tools above, so that a change to
 # the panel rebuilds no earlier layer.
-COPY panel/owner-ask /opt/devenv/bin/owner-ask
-COPY panel/devenv_panel/__init__.py panel/devenv_panel/cards.py /opt/devenv/lib/devenv_panel/
-RUN chmod 0555 /opt/devenv/bin/owner-ask /opt/devenv/lib /opt/devenv/lib/devenv_panel \
+COPY panel/owner-ask panel/panel-addon /opt/devenv/bin/
+COPY panel/devenv_panel/__init__.py panel/devenv_panel/cards.py \
+     panel/devenv_panel/reports.py panel/devenv_panel/session_side.py \
+     /opt/devenv/lib/devenv_panel/
+RUN chmod 0555 /opt/devenv/bin/owner-ask /opt/devenv/bin/panel-addon \
+       /opt/devenv/lib /opt/devenv/lib/devenv_panel \
     && chmod 0444 /opt/devenv/lib/devenv_panel/*.py \
-    && chown -R root:root /opt/devenv/bin/owner-ask /opt/devenv/lib
+    && chown -R root:root /opt/devenv/bin/owner-ask /opt/devenv/bin/panel-addon \
+       /opt/devenv/lib
 
 # The build mounts no panel, so a working install answers 3, "no panel". Any
-# other status means that the program or cards.py cannot be read or does not
-# run as node: fail the build rather than the first session.
+# other status means that a program or its modules cannot be read or do not run
+# as node: fail the build rather than the first session.
 RUN status=0; \
     setpriv --reuid=node --regid=node --init-groups -- /opt/devenv/bin/owner-ask status || status=$?; \
     if [ "${status}" -ne 3 ]; then \
         echo "owner-ask: 'owner-ask status' ended with ${status}, not with 3" >&2; \
+        exit 1; \
+    fi
+RUN status=0; \
+    setpriv --reuid=node --regid=node --init-groups -- /opt/devenv/bin/panel-addon switch inbox || status=$?; \
+    if [ "${status}" -ne 3 ]; then \
+        echo "panel-addon: 'panel-addon switch inbox' ended with ${status}, not with 3" >&2; \
         exit 1; \
     fi
 

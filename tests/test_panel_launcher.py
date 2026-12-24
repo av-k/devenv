@@ -179,7 +179,8 @@ class SessionStartTests(LauncherCase):
         workspace = start.parents[1]
         for folder in (self.state.parent, self.state, workspace, workspace / "settings",
                        workspace / "sessions", start, start / "requests",
-                       start / "requests/cards", start / "requests/done", start / "answers"):
+                       start / "requests/cards", start / "requests/done", start / "requests/status",
+                       start / "answers"):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
         for name in ("session", "alive.lock"):
             self.assertEqual(stat.S_IMODE((start / name).stat().st_mode), 0o600, name)

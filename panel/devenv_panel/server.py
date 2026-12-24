@@ -64,8 +64,8 @@ HEADERS = {
 
 STATUS_BY_CODE = {
     "bad-request": 400, "forbidden": 403, "not-found": 404, "no-such-card": 404, "no-such-switch": 404,
-    "method-not-allowed": 405, "card-changed": 409, "already-answered": 409, "not-answerable": 409,
-    "session-not-connected": 409, "internal": 500,
+    "description-changed": 404, "method-not-allowed": 405, "card-changed": 409, "already-answered": 409,
+    "not-answerable": 409, "session-not-connected": 409, "internal": 500,
 }
 
 

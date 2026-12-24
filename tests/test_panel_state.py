@@ -5,10 +5,12 @@ folders are those that the launcher makes; the cards are written by hand, becaus
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import sys
@@ -20,7 +22,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import board, cards, output, state  # noqa: E402
+from devenv_panel import board, cards, output, safe_read, state  # noqa: E402
 from devenv_panel.units import MOST_UNITS_BYTES, UNITS, Unit  # noqa: E402
 from panel_demo_state import FakeState  # noqa: E402
 
@@ -279,7 +281,8 @@ class SessionsTest(StateTestCase):
 
     def test_should_work_without_any_session(self):
         self.session.disconnect()
-        for path in (self.session.cards, self.session.done, self.session.requests, self.session.answers):
+        for path in (self.session.cards, self.session.done, self.session.status, self.session.requests,
+                     self.session.answers):
             path.rmdir()
         for name in ("session", "alive.lock"):
             (self.session.folder / name).unlink()
@@ -578,10 +581,271 @@ class SwitchTest(StateTestCase):
                 self.assertFalse(self.inbox())
 
     def test_should_refuse_an_unknown_switch(self):
-        self.assert_refused("no-such-switch", self.panel.set_switch, {"id": "selftest", "on": True})
+        self.assert_refused("no-such-switch", self.panel.set_switch, {"id": "selftest", "on": True, "seen": "0" * 64})
 
     def test_should_refuse_a_value_that_is_not_a_boolean(self):
         self.assert_refused("bad-request", self.panel.set_switch, {"id": "inbox", "on": 1})
+
+    def test_should_refuse_to_take_the_value_of_the_inbox_away(self):
+        self.assert_refused("bad-request", self.panel.set_switch, {"id": "inbox", "on": None})
+
+
+class AddonSwitchTest(StateTestCase):
+    """The switches that the descriptions of the workspace ask for."""
+
+    def setUp(self):
+        super().setUp()
+        self.panel = self.new_panel(units=UNITS)
+        self.file = self.state.folder / "settings" / "addons.json"
+        self.folder = self.state.workspace / ".agents" / "addons"
+        self.folder.mkdir(parents=True)
+        self.digest = self.describe("tool")
+
+    def describe(self, addon_id, text="title=a\nswitch=yes\n"):
+        """Returns the digest."""
+        (self.folder / f"{addon_id}.conf").write_text(text)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def click(self, on, addon_id="tool", seen=None):
+        """With the digest of the file as it is now, or with `seen`."""
+        request = {"id": addon_id, "on": on}
+        if on is not None and addon_id != "inbox":
+            path = self.folder / f"{addon_id}.conf"
+            is_shown = seen is None and path.is_file() and "\n" not in addon_id
+            request["seen"] = cards.card_digest(path.read_bytes()) if is_shown else seen or "0" * 64
+        with must_end():
+            self.panel.set_switch(request)
+
+    def stored(self):
+        return json.loads(self.file.read_bytes())
+
+    def shown(self):
+        return self.read()["units"]["addons"]["data"][1]["switch"]
+
+    def assert_no_such_switch(self, addon_id="tool"):
+        for on in (True, None):
+            self.assert_refused("no-such-switch", self.click, on, addon_id)
+        self.assertFalse(self.file.exists())
+
+    def test_should_store_the_click_with_the_digest_of_the_description(self):
+        self.click(False)
+        self.assertEqual(self.stored(), {"format": 1, "switches": {"tool": False}, "described": {"tool": self.digest}})
+        self.assertEqual((self.read()["switches"], self.shown()),
+                         ({"inbox": True, "tool": False},
+                          {"id": "tool", "on": False, "changed": False, "digest": self.digest}))
+
+    def test_should_take_the_value_away_for_by_default(self):
+        self.click(True)
+        self.click(None)
+        self.assertEqual(self.stored(), {"format": 1, "switches": {}})
+        self.assertEqual((self.read()["switches"], self.shown()["on"]), ({"inbox": True}, None))
+
+    def test_should_say_changed_until_the_next_click(self):
+        self.click(True)
+        self.describe("tool", "title=another\nswitch=yes\n")
+        self.assertTrue(self.new_panel(units=UNITS).read_state()["units"]["addons"]["data"][1]["switch"]["changed"])
+        self.click(True)
+        self.assertEqual((self.shown()["on"], self.shown()["changed"]), (True, False))
+
+    def test_should_keep_the_other_switches_at_a_click(self):
+        other = self.describe("other")
+        for on, addon_id in ((False, "inbox"), (True, "other"), (False, "tool")):
+            self.click(on, addon_id)
+        self.assertEqual(self.stored(), {"format": 1, "switches": {"inbox": False, "other": True, "tool": False},
+                                         "described": {"other": other, "tool": self.digest}})
+
+    def test_should_not_put_the_digests_into_the_state_object(self):
+        self.click(True)
+        self.assertNotIn("described", self.read())
+
+    def test_should_refuse_an_id_without_a_valid_description_that_asks_for_a_switch_now(self):
+        for text in ("title=a\n", "switch=no\n", "switch=yes\norder=ten\n", "switch=yes\nformat=2\n",
+                     "switch=yes\n" + "#" * 8192):
+            with self.subTest(text=text[:40]):
+                self.describe("tool", text)
+                self.assert_no_such_switch()
+
+    def test_should_refuse_an_id_that_is_no_name_of_a_description(self):
+        for addon_id in ("", "Tool", "../tool", "a/b", "-a", "a" * 41, "tool\n", "gone"):
+            with self.subTest(addon_id=addon_id):
+                self.assert_no_such_switch(addon_id)
+
+    def test_should_refuse_a_description_that_is_a_link_or_a_fifo(self):
+        path = self.folder / "tool.conf"
+        path.rename(self.folder / "other.conf")
+        path.symlink_to("other.conf")
+        self.assert_no_such_switch()
+        path.unlink()
+        os.mkfifo(path)
+        self.assert_no_such_switch()
+
+    def test_should_refuse_every_id_without_the_folder_or_the_workspace(self):
+        shutil.rmtree(self.folder.parent)
+        self.assert_no_such_switch()
+        self.state.workspace.rmdir()
+        self.assert_no_such_switch()
+
+    def test_should_refuse_what_is_no_switch_value(self):
+        seen = {"seen": self.digest}
+        for request in ({"id": "tool", "on": 1, **seen}, {"id": "tool", "on": "yes", **seen}, {"id": "tool", **seen},
+                        {"id": 1, "on": True, **seen}, {"id": [], "on": None}, {"id": "tool"},
+                        {"id": "tool", "on": True, "more": 1}, {"id": "tool", "on": True, "more": 1, **seen}):
+            with self.subTest(request=request):
+                self.assert_refused("bad-request", self.panel.set_switch, request)
+        self.assertFalse(self.file.exists())
+
+    def test_should_want_the_digest_that_was_shown_exactly_for_on_and_off(self):
+        seen = {"seen": self.digest}
+        for request in ({"id": "tool", "on": True}, {"id": "tool", "on": None, **seen},
+                        {"id": "inbox", "on": True, **seen}, {"id": "tool", "on": True, "seen": None},
+                        {"id": "tool", "on": True, "seen": self.digest.upper()},
+                        {"id": "tool", "on": True, "seen": self.digest[1:]},
+                        {"id": "tool", "on": True, "seen": self.digest + "\n"}):
+            with self.subTest(request=request):
+                self.assert_refused("bad-request", self.panel.set_switch, request)
+        self.assertFalse(self.file.exists())
+
+    def test_should_store_nothing_when_the_description_changed_after_the_look(self):
+        self.click(False)
+        before, seen = self.stored(), self.shown()["digest"]
+        new = self.describe("tool", "title=another\nswitch=yes\n")
+        self.assert_refused("description-changed", self.click, True, seen=seen)
+        self.assertEqual(self.stored(), before)
+        # At once, not after the refresh time: the refusal made the unit due.
+        self.assertEqual(self.shown(), {"id": "tool", "on": False, "changed": True, "digest": new})
+
+    def test_should_keep_what_is_valid_of_a_broken_file(self):
+        digest = "0" * 64
+        self.file.write_text(json.dumps({"more": 1, "switches": {
+            "gone": True, "Bad": True, "../x": True, "a" * 41: True, "word": "on", "none": None, "one": 1,
+            "inbox": False}, "described": {
+            "gone": digest, "word": digest, "inbox": digest, "stranger": digest, "tool": 5}}))
+        self.assertEqual(self.read()["switches"], {"inbox": False, "gone": True})
+        self.click(True)
+        self.assertEqual(self.stored(), {"format": 1, "switches": {"gone": True, "inbox": False, "tool": True},
+                                         "described": {"gone": digest, "tool": self.digest}})
+
+    def test_should_drop_a_digest_that_is_none(self):
+        self.file.write_text(json.dumps({"switches": {"gone": True}, "described": {"gone": "x" * 64}}))
+        self.click(True)
+        self.assertEqual(self.stored()["described"], {"tool": self.digest})
+
+    def test_should_write_a_file_that_cannot_be_read_anew(self):
+        for content in ("{", "[]", '{"switches": [], "described": 1}', "[" * 70000):
+            with self.subTest(content=content[:20]):
+                self.file.write_text(content)
+                self.assertEqual(self.read()["switches"], {"inbox": False})
+                self.click(True)
+                self.assertEqual(self.stored()["switches"], {"inbox": False, "tool": True})
+
+    def test_should_not_hang_on_a_settings_file_that_is_a_fifo_or_a_link(self):
+        outside = self.state.root / "outside"
+        outside.write_text('{"switches": {"other": true}}')
+        for make in (lambda: os.mkfifo(self.file), lambda: self.file.symlink_to(outside)):
+            make()
+            self.assertEqual(self.read()["switches"], {"inbox": False})
+            self.click(True)
+            self.assertEqual(self.stored()["switches"], {"inbox": False, "tool": True})
+            self.file.unlink()
+
+    def test_should_keep_the_inbox_off_when_only_its_own_value_cannot_be_used(self):
+        self.file.write_text('{"switches": {"inbox": 1}}')
+        self.click(True)
+        self.assertEqual(self.stored()["switches"], {"inbox": False, "tool": True})
+
+    def test_should_store_the_click_on_the_inbox_over_a_file_that_cannot_be_used(self):
+        self.file.write_text("{")
+        self.click(True, "inbox")
+        self.assertEqual(self.stored()["switches"], {"inbox": True})
+
+    def test_should_clear_a_stored_value_that_no_description_asks_for(self):
+        def remove():
+            (self.folder / "tool.conf").unlink()
+        for change in (lambda: self.describe("tool", "title=a\n"), lambda: self.describe("tool", "order=ten\n"),
+                       remove, lambda: shutil.rmtree(self.folder)):
+            self.describe("tool")
+            self.click(False)
+            change()
+            self.panel = self.new_panel(units=UNITS)
+            self.assertEqual(self.shown(), {"id": "tool", "on": False, "changed": True, "digest": None})
+            self.assert_refused("no-such-switch", self.click, True)
+            self.click(None)
+            self.assertEqual(self.stored(), {"format": 1, "switches": {}})
+            self.assertEqual([entry["switch"] for entry in self.read()["units"]["addons"]["data"][1:]
+                              if entry["switch"]], [])
+            self.assert_refused("no-such-switch", self.click, None)
+
+    def test_should_drop_the_oldest_unknown_switch_over_100(self):
+        # The oldest of all is described, so it stays. The inbox stays too.
+        self.describe("first")
+        gone = {f"gone{number:02}": True for number in range(98)}
+        self.file.write_text(json.dumps({"format": 1, "switches": {"first": True, "inbox": False, **gone},
+                                         "described": {"gone00": "0" * 64, "gone01": "1" * 64}}))
+        self.click(False)
+        stored = self.stored()
+        self.assertEqual(list(stored["switches"]), ["first", "inbox", *list(gone)[1:], "tool"])
+        self.assertEqual(stored["described"], {"gone01": "1" * 64, "tool": self.digest})
+
+    def test_should_drop_none_at_a_click_on_one_of_100(self):
+        switches = {**{f"gone{number:02}": True for number in range(99)}, "tool": True}
+        self.file.write_text(json.dumps({"switches": switches}))
+        self.click(False)
+        self.assertEqual(self.stored()["switches"], {**switches, "tool": False})
+
+    def test_should_drop_the_oldest_described_switch_when_all_are_described(self):
+        switches = {f"t{number:03}": True for number in range(100)}
+        for addon_id in switches:
+            self.describe(addon_id)
+        self.file.write_text(json.dumps({"switches": switches}))
+        self.click(True)
+        self.assertEqual(list(self.stored()["switches"]), [*list(switches)[1:], "tool"])
+
+
+class SessionFileTest(StateTestCase):
+    """What a reader can get through `context.session_file`."""
+
+    def setUp(self):
+        super().setUp()
+        (self.session.status / "tool.json").write_text("mine")
+
+    def ask(self, start, name="tool.json", most_bytes=100):
+        """What the call gives, or the type of its error."""
+        given = []
+
+        def read(context):
+            try:
+                given.append(context.session_file(start, name, most_bytes))
+            except (ValueError, safe_read.Refused) as error:
+                given.append(type(error))
+            return None, []
+        with must_end():
+            self.new_panel(units=(conveyor(read),)).read_state()
+        return given[0]
+
+    def test_should_give_the_bytes_of_a_shown_session(self):
+        self.assertEqual(self.ask(self.session.start), b"mine")
+
+    def test_should_give_none_for_what_is_not_there(self):
+        self.assertIsNone(self.ask(self.session.start, "other.json"))
+        shutil.rmtree(self.session.requests)
+        self.assertIsNone(self.ask(self.session.start))
+
+    def test_should_refuse_a_file_over_the_bound(self):
+        self.assertEqual(self.ask(self.session.start, most_bytes=3), safe_read.Refused)
+
+    def test_should_refuse_a_session_that_is_not_shown(self):
+        hidden = self.state.start_session(number=2, connected=False)
+        (hidden.status / "tool.json").write_text(SECRET)
+        for start in (hidden.start, "", ".", "..", f"{self.session.start}/requests/.."):
+            with self.subTest(start=start):
+                self.assertEqual(self.ask(start), ValueError)
+
+    def test_should_refuse_every_other_name(self):
+        (self.session.status / "tool.txt").write_text(SECRET)
+        for name in ("", "tool", "tool.txt", "Tool.json", ".tool.json", "../cards/a.json", "a/b.json", "tool.json\n",
+                     "a" * 41 + ".json"):
+            with self.subTest(name=name):
+                self.assertEqual(self.ask(self.session.start, name), ValueError)
 
 
 class WorkspaceTest(StateTestCase):

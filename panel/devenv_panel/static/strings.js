@@ -111,7 +111,8 @@ const PANEL_STRINGS = {
       'already-answered': '! This card already has an answer.',
       'not-answerable': '! This card takes no answer here: answer in the terminal of the session.',
       'session-not-connected': '! The connection to this session is lost: nothing was sent.',
-      'no-such-switch': '! The panel does not know this switch.',
+      'no-such-switch': '! There is no such switch now. A stored value can only be removed: “By default”.',
+      'description-changed': '! The description changed while you were looking. Read it again and choose once more.',
       'no-answer': '! The panel did not respond. Look at the card before you send again.'
     },
     closing: {
@@ -228,7 +229,8 @@ const PANEL_STRINGS = {
       'already-answered': '! На эту карточку уже есть ответ.',
       'not-answerable': '! На эту карточку здесь ответить нельзя: ответьте в терминале сессии.',
       'session-not-connected': '! Связь с этой сессией потеряна: ничего не отправлено.',
-      'no-such-switch': '! Пульт не знает такого переключателя.',
+      'no-such-switch': '! Такого переключателя сейчас нет. Сохранённое значение можно только убрать: «По умолчанию».',
+      'description-changed': '! Описание изменилось, пока вы смотрели. Прочитайте его снова и выберите ещё раз.',
       'no-answer': '! Пульт не откликнулся. Проверьте карточку, прежде чем отправлять снова.'
     },
     closing: {

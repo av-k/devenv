@@ -1,4 +1,4 @@
-# The Dockerfile copies seven files and nothing else. Excluding everything
+# The Dockerfile copies ten files and nothing else. Excluding everything
 # and allowing those back is deliberate: a blacklist would need updating every
 # time a file appears next to the launcher, and the one file that must never
 # reach the daemon - .env.local - would be one forgotten line away from being
@@ -10,5 +10,8 @@
 !agent-identity.sh
 !githooks/dispatch
 !panel/owner-ask
+!panel/panel-addon
 !panel/devenv_panel/__init__.py
 !panel/devenv_panel/cards.py
+!panel/devenv_panel/reports.py
+!panel/devenv_panel/session_side.py

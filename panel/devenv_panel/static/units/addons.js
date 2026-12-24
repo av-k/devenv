@@ -12,8 +12,20 @@
       addonAgents: 'Agents',
       addonConfigured: 'Configured',
       byWorkspace: 'described by the workspace',
+      noDescription: 'no description',
+      goneWhat: 'The description of this add-on is gone, but a switch is still stored for it and its tool can still read it. Choose “By default” to remove it.',
       on: 'on',
       off: 'off',
+      positionDefault: 'By default',
+      positionOn: 'On',
+      positionOff: 'Off',
+      notRead: 'not read',
+      unreadWhat: 'The add-ons could not be read now. A switch is stored for this id, and its tool can still read it. “By default” removes it.',
+      descriptionChanged: 'The description changed after you set this. Choose the position again to confirm it.',
+      switchGone: 'The description offers no switch now. “By default” removes the stored value.',
+      reportedBy: 'Reported by the sessions',
+      noReports: 'No session has reported yet.',
+      reportsLeftOut: 'Not all reports could be read: there are too many sessions or reports.',
       switchesOnHost: 'The switches are kept on the host: agents can read them but cannot change them.',
       notices: 'Notices',
       noNotices: 'No notices.',
@@ -22,6 +34,12 @@
       sources: {
         session: 'Session',
         workspace: 'Workspace'
+      },
+      reportStates: {
+        ok: '✓ ok',
+        warn: '! warning',
+        fail: '✗ failed',
+        running: '… running'
       },
       problems: {
         'symbolic-link': 'It is a symbolic link: not read.',
@@ -34,6 +52,7 @@
         'too-many': 'There are too many files: the rest is not read.',
         unreadable: 'The file cannot be read.',
         'reserved-id': 'This id belongs to the panel: the description is not used.',
+        'newer-format': 'The file has a newer format than this panel knows: not used.',
         cut: 'The answer of the panel was too large: some cards are left out.'
       },
       builtIn: {
@@ -52,8 +71,20 @@
       addonAgents: 'Агенты',
       addonConfigured: 'Настроено',
       byWorkspace: 'описано рабочей папкой',
+      noDescription: 'нет описания',
+      goneWhat: 'Описания этой надстройки больше нет, но переключатель для неё ещё сохранён, и её инструмент по-прежнему может его читать. Чтобы убрать его, выберите «По умолчанию».',
       on: 'вкл',
       off: 'выкл',
+      positionDefault: 'По умолчанию',
+      positionOn: 'Вкл',
+      positionOff: 'Выкл',
+      notRead: 'не прочитано',
+      unreadWhat: 'Надстройки сейчас не прочитаны. Для этого идентификатора сохранён переключатель, и инструмент по-прежнему может его читать. «По умолчанию» убирает его.',
+      descriptionChanged: 'Описание изменилось после того, как вы это задали. Выберите положение ещё раз, чтобы подтвердить.',
+      switchGone: 'Переключателя в описании сейчас нет. «По умолчанию» убирает сохранённое значение.',
+      reportedBy: 'Сообщают сессии',
+      noReports: 'Ни одна сессия ещё не сообщала.',
+      reportsLeftOut: 'Не все сообщения удалось прочитать: слишком много сессий или сообщений.',
       switchesOnHost: 'Переключатели хранятся на хосте: агенты их читают, но изменить не могут.',
       notices: 'Замечания',
       noNotices: 'Замечаний нет.',
@@ -62,6 +93,12 @@
       sources: {
         session: 'Сессия',
         workspace: 'Рабочая папка'
+      },
+      reportStates: {
+        ok: '✓ в порядке',
+        warn: '! предупреждение',
+        fail: '✗ ошибка',
+        running: '… выполняется'
       },
       problems: {
         'symbolic-link': 'Это символическая ссылка: не читается.',
@@ -74,6 +111,7 @@
         'too-many': 'Файлов слишком много: остальные не читаются.',
         unreadable: 'Файл не удаётся прочитать.',
         'reserved-id': 'Этот идентификатор занят пультом: описание не используется.',
+        'newer-format': 'Формат файла новее, чем знает этот пульт: файл не используется.',
         cut: 'Ответ пульта оказался слишком большим: часть карточек не показана.'
       },
       builtIn: {
@@ -86,8 +124,16 @@
   };
 
   const FALLBACK_LANGUAGE = 'en';
+  // A state without a colour here, `running`, is told by its sign and word alone.
+  const REPORT_CLASSES = { ok: 'ok', warn: 'warn', fail: 'bad' };
+  // The rows of a stored switch without a description here, by their source: `unread` is made by this page.
+  const BARE_ROWS = {
+    stored: { badge: 'noDescription', what: 'goneWhat' },
+    unread: { badge: 'notRead', what: 'unreadWhat' }
+  };
+  const LAST_ORDER = 9999;
   const {
-    agentName, el, goTo, lookUp, renderWhenChanged, setText, shortName, showStatus, switchButton
+    agentName, button, clockTime, el, goTo, lookUp, renderWhenChanged, setText, shortName, showStatus, switchButton
   } = devenvPanel.ui;
 
   let panel = null; // set by every render
@@ -106,24 +152,41 @@
     panel = givenPanel;
     if (!nodes) nodes = addNodes(root);
     showStaticTexts();
-    const known = (entry && entry.data) || [inboxAddon()];
-    const addons = known.map(withCurrentSwitch).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    const known = (entry && entry.data) || addonsFromSwitches();
+    const addons = known.map(withCurrentSwitch).map(withConnections)
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    // The rows are built from `addons` alone, so it is also their signature: switches and reports included.
     renderWhenChanged(nodes.rows, addons, () => addons.map(addonRow));
     showStatus(nodes.status, writeResultText(), Boolean(writeResult));
     showNotices();
   }
 
-  // The owner can turn the inbox off also when the descriptions of the workspace could not be read.
-  function inboxAddon() {
-    const { inbox } = panel.state().switches;
-    return { id: 'inbox', source: 'panel', agents: [], order: 0, switch: { id: 'inbox', on: inbox }, warnings: [] };
+  // Without the data of the tab, the owner can still turn the inbox off and remove every other stored value.
+  function addonsFromSwitches() {
+    const { switches } = panel.state();
+    const others = Object.keys(switches).filter((id) => id !== 'inbox');
+    const inbox = bareAddon('inbox', 'panel', 0, switches.inbox);
+    return [inbox, ...others.map((id) => bareAddon(id, 'unread', LAST_ORDER, switches[id]))];
   }
 
-  // The data of this tab can be one read older than the switches of the state.
+  function bareAddon(id, source, order, on) {
+    const stored = { id, on, changed: false, digest: null };
+    return { id, source, title: {}, what: {}, configured: {}, agents: [], order, switch: stored, warnings: [] };
+  }
+
+  // The data of this tab can be one read older than the switches of the state. A switch of the workspace that has no
+  // value there is "by default", null; only the panel's own row falls back to the value of its entry.
   function withCurrentSwitch(addon) {
     if (!addon.switch) return addon;
-    const { id, on } = addon.switch;
-    return { ...addon, switch: { id, on: lookUp(panel.state().switches, id, on) } };
+    const fallback = addon.source === 'panel' ? addon.switch.on : null;
+    const on = lookUp(panel.state().switches, addon.switch.id, fallback);
+    return { ...addon, switch: { ...addon.switch, on } };
+  }
+
+  function withConnections(addon) {
+    if (!addon.status) return addon;
+    const connected = new Set(panel.state().sessions.filter((session) => session.connected).map(({ start }) => start));
+    return { ...addon, status: addon.status.map((report) => ({ ...report, isLost: !connected.has(report.start) })) };
   }
 
   function addNodes(root) {
@@ -165,35 +228,91 @@
     return lookUp(texts, panel.language(), lookUp(texts, FALLBACK_LANGUAGE, id));
   }
 
+  // "<session name>.<time>.<8 hex digits>" -> the session name, short as in the inbox
+  function sessionOfStart(start) {
+    return shortName(start.split('.').slice(0, -2).join('.'));
+  }
+
   function addonRow(addon) {
     const isBuiltIn = addon.source === 'panel';
+    const bare = lookUp(BARE_ROWS, addon.source, null);
     const ownTexts = lookUp(panel.table('builtIn'), addon.id, { title: addon.id, what: addon.id });
     const title = isBuiltIn ? ownTexts.title : addonText(addon.title, addon.id);
-    const what = isBuiltIn ? ownTexts.what : addonText(addon.what, addon.id);
-    const configured = isBuiltIn ? addonSwitch(addon, title) : addonText(addon.configured, addon.id);
+    const configured = isBuiltIn ? [addonSwitch(addon, title)] : workspaceSetting(addon, title);
     const agents = addon.agents.map((agent) => el('span', 'badge', agentName(agent)));
     return el('tr', '',
       el('td', 'addon-name',
-        el('strong', '', title),
-        isBuiltIn ? null : el('span', 'badge', t('byWorkspace')),
+        el('strong', '', bare ? el('code', '', title) : title),
+        isBuiltIn ? null : el('span', 'badge', t(bare ? bare.badge : 'byWorkspace')),
         ...addon.warnings.map((warning) => el('span', 'warn small', `! ${warning}`))),
-      labelledCell('addonWhat', what),
-      labelledCell('addonAgents', el('span', 'chips', ...agents)),
-      labelledCell('addonConfigured', configured));
+      labelledCell('addonWhat', whatItDoes(addon, ownTexts), reportList(addon)),
+      labelledCell('addonAgents', agents.length ? el('span', 'chips', ...agents) : null),
+      labelledCell('addonConfigured', ...configured));
   }
 
-  // The label shows on a narrow screen, where the table has no header row.
-  function labelledCell(label, content) {
-    const cell = el('td', '', content);
-    cell.dataset.columnLabel = t(label);
+  function whatItDoes(addon, ownTexts) {
+    if (addon.source === 'panel') return ownTexts.what;
+    const bare = lookUp(BARE_ROWS, addon.source, null);
+    return bare ? t(bare.what) : addonText(addon.what, addon.id);
+  }
+
+  // The label shows on a narrow screen, where the table has no header row. An empty cell has none.
+  function labelledCell(label, ...content) {
+    const cell = el('td', '', ...content);
+    if (content.some(Boolean)) cell.dataset.columnLabel = t(label);
     return cell;
   }
 
   function addonSwitch(addon, title) {
     if (!addon.switch) return '';
     const { id, on } = addon.switch;
-    const control = switchButton(switchKey(id), on, () => flipSwitch(id, !on), t(on ? 'on' : 'off'));
+    const flip = () => sendSwitch(switchKey(id), { id, on: !on });
+    const control = switchButton(switchKey(id), on, flip, t(on ? 'on' : 'off'));
     control.setAttribute('aria-label', title);
+    return control;
+  }
+
+  // The words of the description stay under a switch. Without words, the id stands in only where there is no switch.
+  function workspaceSetting(addon, title) {
+    if (!addon.switch) return [addonText(addon.configured, addon.id)];
+    const hasWords = Object.keys(addon.configured).length > 0;
+    return [
+      positionChoice(addon.switch, title),
+      switchWarning(addon),
+      hasWords ? el('div', 'note', addonText(addon.configured, addon.id)) : null
+    ];
+  }
+
+  // What the description has to say about a stored value. A bare row says it in its own text, and "by default"
+  // stores nothing.
+  function switchWarning({ source, switch: { on, changed, digest } }) {
+    if (on === null || lookUp(BARE_ROWS, source, null)) return null;
+    if (digest === null) return el('p', 'warn small', `! ${t('switchGone')}`);
+    return changed ? el('p', 'warn small', `! ${t('descriptionChanged')}`) : null;
+  }
+
+  function positionChoice(stored, title) {
+    const group = el('div', 'choice-group',
+      positionButton(stored, null, t('positionDefault')),
+      positionButton(stored, true, t('positionOn')),
+      positionButton(stored, false, t('positionOff')));
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', title);
+    return group;
+  }
+
+  // "On" and "Off" name the description that the owner saw (`digest`). Without one, only "By default" can be set.
+  function positionButton({ id, on: chosen, changed, digest }, on, label) {
+    const isLocked = on !== null && digest === null;
+    const isChosen = on === chosen;
+    // A click on the chosen position confirms a changed description, else it does nothing.
+    const isSent = !isChosen || (changed && on !== null);
+    const body = on === null ? { id, on } : { id, on, seen: digest };
+    // A locked button has a key of its own: the end of a write that started on the open one must not enable it.
+    const focusKey = `${switchKey(id)}:${on}${isLocked ? ':locked' : ''}`;
+    const control = button('', focusKey, () => { if (isSent) sendSwitch(focusKey, body); }, label);
+    control.disabled = isLocked;
+    control.setAttribute('aria-pressed', String(isChosen));
     return control;
   }
 
@@ -201,9 +320,35 @@
     return `switch:${id}`;
   }
 
-  function flipSwitch(id, on) {
+  function sendSwitch(focusKey, body) {
     writeResult = null;
-    panel.write(switchKey(id), '/api/switch', { id, on }, (code) => { writeResult = code; });
+    panel.write(focusKey, '/api/switch', body, (code) => { writeResult = code; });
+  }
+
+  /* Reports of the sessions: what a session says about a tool. A summary is its own text. */
+
+  // With reports left out, an empty list does not mean that no session has reported.
+  function reportList({ status: reports, reports_left_out: isCut }) {
+    if (!reports) return null;
+    const none = isCut ? null : el('div', 'note', t('noReports'));
+    return el('div', 'reports',
+      el('h3', '', t('reportedBy')),
+      reports.length ? el('ul', 'plain-list', ...reports.map(reportItem)) : none,
+      isCut ? el('div', 'warn', `! ${t('reportsLeftOut')}`) : null);
+  }
+
+  // The marks of the panel stand in the first line. The text of the session stands apart, as a quote, so that it
+  // cannot read as one of those marks.
+  function reportItem({ start, state, summary, reported, isLost }) {
+    const marks = [
+      el('span', lookUp(REPORT_CLASSES, state, ''), lookUp(panel.table('reportStates'), state)),
+      el('span', '', sessionOfStart(start)),
+      el('span', 'note', clockTime(reported)),
+      isLost ? el('span', 'bad', t('markLost')) : null
+    ].filter(Boolean);
+    return el('li', '',
+      el('div', '', ...marks.flatMap((mark, index) => index ? [' · ', mark] : [mark])),
+      summary ? el('blockquote', '', summary) : null);
   }
 
   /* Notices */
@@ -214,11 +359,6 @@
       if (!notices.length) return [el('li', 'note', t('noNotices'))];
       return notices.map(noticeRow);
     });
-  }
-
-  // "<session name>.<time>.<8 hex digits>" -> the session name, short as in the inbox
-  function sessionOfStart(start) {
-    return shortName(start.split('.').slice(0, -2).join('.'));
   }
 
   function noticeRow(notice) {

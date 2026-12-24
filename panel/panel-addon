@@ -1,0 +1,166 @@
+#!/usr/bin/python3 -I
+"""panel-addon: tells a tool what the owner set for it on the owner panel, and tells the panel how the tool does.
+
+The switches are in /run/devenv/panel/settings, which the session can only read. A report is a file in
+/run/devenv/panel/requests/status; its format and its limits are in devenv_panel/reports.py.
+"""
+
+import argparse
+import datetime
+import os
+from pathlib import Path
+import sys
+
+INSTALLED_LIBRARY = Path("/opt/devenv/lib")
+PACKAGE = "devenv_panel"
+
+
+def library_folder():
+    """As in owner-ask: the folder next to this file in a clone, else the image's copy."""
+    beside = Path(os.path.realpath(__file__)).parent
+    return beside if (beside / PACKAGE).is_dir() else INSTALLED_LIBRARY
+
+
+# No __pycache__ folders in a clone.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(library_folder()))
+
+from devenv_panel import reports  # noqa: E402
+from devenv_panel.session_side import (  # noqa: E402
+    PANEL_DIR, UNREADABLE_SETTINGS, PanelFolders, SettingsUnreadable, write_replacing)
+
+EXIT_ON = 0
+EXIT_OFF = 1
+EXIT_UNSET = 2
+
+EXIT_REPORTED = 0
+EXIT_NOT_WRITTEN = 1
+EXIT_WRONG_ARGUMENTS = 2
+
+# Of both commands.
+EXIT_NO_PANEL = 3
+
+BAD_ID = "ID must be 1 to 40 characters of a-z, 0-9 and -, and not start with -"
+
+
+class CommandParser(argparse.ArgumentParser):
+    """`exit_code` is for a command line that cannot be read."""
+
+    exit_code = EXIT_WRONG_ARGUMENTS
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(self.exit_code, f"{self.prog}: error: {message}\n")
+
+
+def main(arguments):
+    options, unknown = command_line().parse_known_args(arguments)
+    if unknown:
+        # By the parser of the command: the one above it would end `switch` with 2, which says "unset".
+        options.parser.error("too many arguments, or an unknown option")
+    try:
+        return options.run(PanelFolders(options.panel_dir, follow_links=False), options)
+    except OSError as error:
+        warn(str(error))
+        return options.failure_code
+
+
+def command_line():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--panel-dir", type=Path, default=PANEL_DIR,
+                        help=f"for the tests only: a folder to use in place of {PANEL_DIR}")
+    parser = CommandParser(
+        prog="panel-addon", allow_abbrev=False,
+        description="Reads the switch of a tool on the owner panel, and reports the state of a tool to the panel.",
+        epilog=f"--panel-dir, after a command, replaces {PANEL_DIR}; it is for the tests only.")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name, run, failure_code, summary, codes):
+        sub = commands.add_parser(name, parents=[common], help=summary, description=summary, epilog=codes,
+                                  allow_abbrev=False)
+        sub.add_argument("id", metavar="ID", help="the name of the description file, without .conf")
+        sub.set_defaults(run=run, failure_code=failure_code, parser=sub)
+        return sub
+
+    switch_parser = command("switch", switch, EXIT_NO_PANEL, "print on, off or unset: what the owner set for ID",
+                            "Ends with 0 for on, 1 for off, 2 for unset, and 3 when that cannot be told. "
+                            "A guard takes 3 as \"stay on\".")
+    # Never 1 or 2 for a failure of `switch`: they would say "off" and "unset".
+    switch_parser.exit_code = EXIT_NO_PANEL
+    report_parser = command("report", report, EXIT_NOT_WRITTEN, "show the state of ID in this session on the panel",
+                            "Ends with 0 when the report is written, 1 when the file cannot be written, 2 for wrong "
+                            "arguments, and 3 when no panel here takes reports.")
+    report_parser.add_argument("state", metavar="STATE", choices=reports.STATES,
+                               help=f"one of: {', '.join(reports.STATES)}")
+    report_parser.add_argument("summary", nargs="?", default="", metavar="SUMMARY",
+                               help=f"one line of at most {reports.MAX_SUMMARY_CHARS} characters")
+    return parser
+
+
+def switch(panel, options):
+    if not reports.ADDON_ID_PATTERN.fullmatch(options.id):
+        return cannot_go_on(BAD_ID)
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return cannot_go_on(reason)
+    try:
+        switches = panel.stored_switches()
+    except SettingsUnreadable:
+        return cannot_go_on(UNREADABLE_SETTINGS)
+    if options.id not in switches:
+        print("unset")
+        return EXIT_UNSET
+    if type(switches[options.id]) is not bool:
+        return cannot_go_on(UNREADABLE_SETTINGS)
+    is_on = switches[options.id]
+    print("on" if is_on else "off")
+    return EXIT_ON if is_on else EXIT_OFF
+
+
+def report(panel, options):
+    if not reports.ADDON_ID_PATTERN.fullmatch(options.id):
+        return wrong_argument(BAD_ID)
+    content, errors = reports.new_file(options.state, options.summary, datetime.datetime.now(datetime.timezone.utc))
+    if errors:
+        return wrong_argument("; ".join(errors))
+    reason = no_reports_reason(panel)
+    if reason:
+        return cannot_go_on(reason)
+    write_replacing(status_folder(panel) / reports.file_name(options.id), content)
+    return EXIT_REPORTED
+
+
+def no_reports_reason(panel):
+    """Why the panel would not show a report, or None."""
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return reason
+    if reports.STATUS_CAPABILITY not in panel.capabilities_named("addons"):
+        return "the owner panel here does not take reports"
+    folder = status_folder(panel)
+    # The panel follows no link either.
+    if folder.is_symlink() or not folder.is_dir():
+        return "this session has no folder for reports (requests/status): an older launcher started it"
+    return None
+
+
+def status_folder(panel):
+    return panel.requests / "status"
+
+
+def cannot_go_on(reason):
+    warn(reason)
+    return EXIT_NO_PANEL
+
+
+def wrong_argument(reason):
+    warn(reason)
+    return EXIT_WRONG_ARGUMENTS
+
+
+def warn(message):
+    print(f"panel-addon: {message}", file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

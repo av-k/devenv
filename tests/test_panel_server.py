@@ -3,6 +3,7 @@
 start checks of the devenv-panel program."""
 
 import contextlib
+import hashlib
 import http.client
 import io
 import json
@@ -41,7 +42,8 @@ WAIT_SECONDS = 3
 BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
          "stations": []}
 INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
-         "switch": {"id": "inbox", "on": True}, "warnings": []}
+         "switch": {"id": "inbox", "on": True, "changed": False, "digest": None}, "status": None,
+         "reports_left_out": False, "warnings": []}
 FAKE_UNITS = (
     Unit(id="conveyor", script="conveyor.js", read=lambda context: (BOARD, []), most_bytes=1024),
     Unit(id="addons", script="addons.js", read=lambda context: ([INBOX], []), most_bytes=1024),
@@ -54,7 +56,7 @@ FIXED_HEADERS = {
                                "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 }
 # A card, its answer and the texts by language have keys of their own; the board reader has its own tests.
-FREE_KEYS = ("card", "answer", "title", "what", "configured", "host_command", "switch", "stations")
+FREE_KEYS = ("card", "answer", "title", "what", "configured", "host_command", "switch", "switches", "stations")
 
 
 def example(name):
@@ -281,6 +283,33 @@ class AnswersTest(ServerTestCase):
                     self.assertEqual((response.status, response.headers["Content-Type"], response.read()),
                                      (200, headers["Content-Type"], body))
 
+    def test_should_apply_a_switch_in_the_stand_in_as_the_panel_does(self):
+        stand_in = example("state-example")
+        digests = {entry["id"]: entry["switch"]["digest"] for entry in stand_in["units"]["addons"]["data"]
+                   if entry["switch"]}
+        for request in ({"id": "baseline", "on": True, "seen": digests["baseline"]},
+                        {"id": "reports", "on": False, "seen": digests["reports"]}, {"id": "baseline", "on": None},
+                        {"id": "old-tool", "on": None}):
+            panel_page_stub.apply_switch(stand_in, request)
+        shown = {entry["id"]: entry["switch"] for entry in stand_in["units"]["addons"]["data"] if entry["switch"]}
+        self.assertEqual(stand_in["switches"], {"inbox": True, "reports": False})
+        self.assertEqual((shown["baseline"], shown["reports"]),
+                         ({"id": "baseline", "on": None, "changed": False, "digest": digests["baseline"]},
+                          {"id": "reports", "on": False, "changed": False, "digest": digests["reports"]}))
+        self.assertNotIn("old-tool", [entry["id"] for entry in stand_in["units"]["addons"]["data"]])
+        stand_in = example("state-example")
+        other = "0" * 64
+        for code, request in (("no-such-switch", {"id": "selftest", "on": True, "seen": other}),
+                              ("no-such-switch", {"id": "old-tool", "on": True, "seen": other}),
+                              ("description-changed", {"id": "baseline", "on": True, "seen": other}),
+                              ("bad-request", {"id": "baseline", "on": True}),
+                              ("bad-request", {"id": "baseline", "on": True, "seen": "0"}),
+                              ("bad-request", {"id": "baseline", "on": None, "seen": other}),
+                              ("bad-request", {"id": "inbox", "on": True, "seen": other}),
+                              ("bad-request", {"id": "inbox", "on": None}), ("bad-request", {"id": "inbox", "on": 1})):
+            with self.subTest(request=request), self.assertRaisesRegex(panel_page_stub.ApiError, code):
+                panel_page_stub.apply_switch(stand_in, request)
+
     def test_should_have_every_file_of_the_page_in_its_folder(self):
         server.PageFiles(server.STATIC_FOLDER, UNITS, "en")
 
@@ -365,8 +394,31 @@ class ApiTest(ServerTestCase):
         settings = json.loads((self.state.folder / "settings" / "addons.json").read_bytes())
         self.assertEqual(settings["switches"], {"inbox": False})
 
+    def test_should_set_the_switch_of_a_description_and_take_it_back(self):
+        folder = self.state.workspace / ".agents" / "addons"
+        folder.mkdir(parents=True)
+        (folder / "tool.conf").write_text("switch=yes\n")
+        seen = {"seen": hashlib.sha256(b"switch=yes\n").hexdigest()}
+        shown = []
+        for on, given in ((True, seen), (False, seen), (None, {})):
+            self.assertEqual(self.post("/api/switch", {"id": "tool", "on": on, **given}), (200, {"ok": True}))
+            shown.append(self.read_state()["switches"])
+        self.assertEqual(shown, [{"inbox": True, "tool": True}, {"inbox": True, "tool": False}, {"inbox": True}])
+
+    def test_should_refuse_to_take_the_value_of_the_inbox_away(self):
+        self.assertEqual(self.post("/api/switch", {"id": "inbox", "on": None}), (400, {"error": "bad-request"}))
+
     def test_should_refuse_an_unknown_switch(self):
-        self.assertEqual(self.post("/api/switch", {"id": "other", "on": False}), (404, {"error": "no-such-switch"}))
+        self.assertEqual(self.post("/api/switch", {"id": "other", "on": False, "seen": "0" * 64}),
+                         (404, {"error": "no-such-switch"}))
+
+    def test_should_refuse_a_click_on_a_description_that_was_not_shown(self):
+        folder = self.state.workspace / ".agents" / "addons"
+        folder.mkdir(parents=True)
+        (folder / "tool.conf").write_text("switch=yes\n")
+        self.assertEqual(self.post("/api/switch", {"id": "tool", "on": True, "seen": "0" * 64}),
+                         (404, {"error": "description-changed"}))
+        self.assertEqual(self.read_state()["switches"], {"inbox": True})
 
 
 class SlowClientTest(ServerTestCase):
@@ -696,9 +748,10 @@ class ProgramTest(unittest.TestCase):
     def capabilities_file(self):
         return self.state / SLUG / "settings" / "capabilities.json"
 
-    def test_should_say_which_later_card_keys_it_takes(self):
+    def test_should_say_which_later_card_keys_and_what_of_the_add_ons_it_takes(self):
         self.start()
-        self.assertEqual(json.loads(self.capabilities_file().read_bytes()), {"format": 1, "card_keys": ["agent"]})
+        self.assertEqual(json.loads(self.capabilities_file().read_bytes()),
+                         {"format": 1, "card_keys": ["agent"], "addons": ["switch", "status"]})
         self.assertEqual(stat.S_IMODE(self.capabilities_file().stat().st_mode), 0o600)
 
     def test_should_take_back_what_it_said_when_it_ends(self):

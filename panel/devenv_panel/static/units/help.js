@@ -104,6 +104,11 @@
           parts: [
             'The switch “Questions on the panel” is on by default. When it is off, `owner-ask` refuses new cards and tells the agent to ask in the terminal. You can still answer the open cards here.',
             'The other rows describe tools of your workspace. The texts come from the files `.agents/addons/*.conf`. The panel shows them and runs nothing from them.',
+            'Some of these rows have a switch or show reports of the sessions. A switch is a wish that the tool reads; “By default” means the tool decides. A report is what a session says; it proves nothing and permits nothing. The indented line under a report is what the session wrote. A tool uses these commands:',
+            [
+              '`panel-addon switch ID`: reads the switch.',
+              '`panel-addon report ID STATE [SUMMARY]`: reports to the panel.'
+            ],
             'A notice tells you about a file that the panel refused, or about a limit that was reached. It names the file and the reason. It never shows a value from the file.'
           ]
         },
@@ -238,6 +243,11 @@
           parts: [
             'Переключатель «Вопросы на пульт» по умолчанию включён. Когда он выключен, `owner-ask` не принимает новые карточки и велит агенту спросить в терминале. На открытые карточки по-прежнему можно ответить здесь.',
             'Остальные строки описывают инструменты вашей рабочей папки. Тексты берутся из файлов `.agents/addons/*.conf`. Пульт их только показывает и ничего из них не запускает.',
+            'У некоторых из этих строк есть переключатель или сообщения сессий. Переключатель — это пожелание, которое читает инструмент; «По умолчанию» значит, что инструмент решает сам. Сообщение — это то, что говорит сессия; оно ничего не доказывает и ничего не разрешает. Строка с отступом под сообщением — это то, что написала сама сессия. Инструмент пользуется такими командами:',
+            [
+              '`panel-addon switch ID`: читает переключатель.',
+              '`panel-addon report ID STATE [SUMMARY]`: сообщает на пульт.'
+            ],
             'Замечание говорит о файле, который пульт не принял, или о достигнутом пределе. В нём есть имя файла и причина. Значений из файла в нём не бывает.'
           ]
         },

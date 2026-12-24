@@ -7,6 +7,9 @@ use these files. A card file is read as bytes: an answer names the SHA-256 of th
 `card-<kind>.json` is a valid card, `answer-<kind>*.json` fits the card of its kind, and each `invalid-*` file
 breaks one rule. `invalid-answer-<kind>-<rule>.json` answers `card-<kind>.json`.
 
+`addons/*.conf` are the add-on descriptions behind `state-example.json`, which names the SHA-256 of those with a
+switch: a change to one needs the new digest there.
+
 ## Valid cards
 
 - `card-choice.json`: two options, a recommended one, every optional text

@@ -15,11 +15,13 @@ import secrets
 import shlex
 import unicodedata
 
-from devenv_panel import cards, safe_read
+from devenv_panel import addons, cards, reports, safe_read
 from devenv_panel.output import MAX_NOTICES_PER_SOURCE, at_most, notice, to_json
 from devenv_panel.units import UNITS, UnitReader
 
 SWITCH = "inbox"
+# In settings/addons.json. Descriptions come and go, and the panel keeps the switches of those that are gone.
+MAX_SWITCHES = 100
 
 START_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{8}")
 
@@ -122,8 +124,9 @@ class Panel:
         self._now = now
 
     def announce(self):
-        """Tells owner-ask in the sessions which of the later card keys this panel takes."""
-        capabilities = {"format": cards.FORMAT_VERSION, "card_keys": list(cards.LATER_CARD_KEYS)}
+        """Tells owner-ask and panel-addon in the sessions which of the later things this panel takes."""
+        capabilities = {"format": cards.FORMAT_VERSION, "card_keys": list(cards.LATER_CARD_KEYS),
+                        "addons": [reports.SWITCH_CAPABILITY, reports.STATUS_CAPABILITY]}
         with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
             _write_replacing(settings, "capabilities.json", capabilities)
 
@@ -139,11 +142,11 @@ class Panel:
         return self.with_units(self.read_core())
 
     def read_core(self):
-        """The state object without the units and their notices."""
+        """The state object without the units and their notices, and with `described`, which only the units get."""
         now = self._now()
         notices = []
         with self._opened() as folder:
-            switches = _read_switches(folder)
+            switches, described = _read_switches(folder)
             later = set(_read_later(folder))
             starts = self._read_starts(folder, notices)
         shown = _shown_starts(starts, notices)
@@ -155,6 +158,7 @@ class Panel:
             "lang": self.lang,
             "workspace": {"path": self._workspace, "name": os.path.basename(self._workspace)},
             "switches": switches,
+            "described": described,
             "host_run_configured": self._host_run is not None,
             "sessions": [start.session_entry() for start in shown],
             "cards": self._card_entries(shown, later, now),
@@ -164,8 +168,10 @@ class Panel:
 
     def with_units(self, core):
         """The state object. It can take long: a unit that is due is read here."""
-        units, notices = self._units.read(core["switches"], core["sessions"])
-        return {**core, "notices": _at_most_notices([*core["notices"], *notices]), "units": units}
+        shown = {key: value for key, value in core.items() if key != "described"}
+        units, notices = self._units.read(core["switches"], core["sessions"], core["described"],
+                                          self._session_file_of(core["sessions"]))
+        return {**shown, "notices": _at_most_notices([*core["notices"], *notices]), "units": units}
 
     def answer(self, request):
         """Writes the owner's answer to one card, once. Raises RequestRefused."""
@@ -203,14 +209,83 @@ class Panel:
         self._units.make_due()
 
     def set_switch(self, request):
-        """Raises RequestRefused."""
-        if set(request) != {"id", "on"} or type(request["on"]) is not bool or not isinstance(request["id"], str):
+        """Stores the owner's click; `on` None takes the stored value away, also one that no description asks for any
+        more. For on and off, `seen` is the digest of the description that the page showed: a session can change the
+        file between the owner's look and the click. Raises RequestRefused."""
+        switch_id, on, seen = map(request.get, ("id", "on", "seen"))
+        is_by_default = on is None and switch_id != SWITCH
+        needs_seen = not is_by_default and switch_id != SWITCH
+        if (set(request) != ({"id", "on", "seen"} if needs_seen else {"id", "on"}) or not isinstance(switch_id, str)
+                or type(on) is not bool and not is_by_default
+                or needs_seen and not _fits(seen, cards.DIGEST_PATTERN)):
             raise RequestRefused("bad-request")
-        if request["id"] != SWITCH:
-            raise RequestRefused("no-such-switch")
         with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
-            _write_replacing(settings, "addons.json", {"format": 1, "switches": {SWITCH: request["on"]}})
+            data, is_there = _read_own_object(folder, "settings", "addons.json")
+            switches, described = _stored_switches(data)
+            is_clearing = is_by_default and switch_id in switches
+            digest = None if switch_id == SWITCH or is_clearing else self._digest_of_switch(switch_id)
+            if needs_seen and seen != digest:
+                self._units.make_due()
+                raise RequestRefused("description-changed")
+            if not _is_inbox_on(data, is_there):
+                # Off because the file cannot be used: a file that can be used again must not turn it on.
+                switches.setdefault(SWITCH, False)
+            # Taken out first: a dict keeps its order, so the last clicks stand last.
+            switches.pop(switch_id, None)
+            described.pop(switch_id, None)
+            if not is_by_default:
+                switches[switch_id] = on
+                described[switch_id] = digest
+            self._drop_surplus(switches, kept=(SWITCH, switch_id))
+            _write_replacing(settings, "addons.json", _switches_file(switches, described))
         self._units.make_due()
+
+    def _digest_of_switch(self, switch_id):
+        with self._opened_workspace() as workspace:
+            digest = workspace is not None and addons.switch_digest(workspace, switch_id)
+        if not digest:
+            raise RequestRefused("no-such-switch")
+        return digest
+
+    def _drop_surplus(self, switches, kept):
+        """Over the bound, the oldest go, and first those that no description asks for."""
+        surplus = len(switches) - MAX_SWITCHES
+        if surplus <= 0:
+            return
+        with self._opened_workspace() as workspace:
+            def is_described(switch_id):
+                return workspace is not None and addons.switch_digest(workspace, switch_id) is not None
+            removable = sorted((switch_id for switch_id in switches if switch_id not in kept), key=is_described)
+        for switch_id in removable[:surplus]:
+            del switches[switch_id]
+
+    @contextlib.contextmanager
+    def _opened_workspace(self):
+        """The open workspace folder, or None."""
+        try:
+            workspace = safe_read.open_folder(self._workspace)
+        except (FileNotFoundError, safe_read.Refused):
+            yield None
+            return
+        with _opened(workspace):
+            yield workspace
+
+    def _session_file_of(self, sessions):
+        """`Context.session_file` for these sessions of the state object."""
+        starts = {session["start"] for session in sessions}
+
+        def session_file(start, name, most_bytes):
+            if start not in starts or not reports.FILE_NAME_PATTERN.fullmatch(name):
+                raise ValueError("not a status file of a session that the panel shows")
+            return self._read_status_file(start, name, most_bytes)
+        return session_file
+
+    def _read_status_file(self, start, name, most_bytes):
+        try:
+            with self._opened() as folder, _opened_path(folder, "sessions", start, "requests", "status") as status:
+                return safe_read.read_file(status, name, most_bytes)
+        except FileNotFoundError:
+            return None
 
     def _opened(self):
         return _opened(safe_read.open_folder(self._folder))
@@ -620,12 +695,37 @@ def _has_card(folder, start_name, card_id):
 
 
 def _read_switches(folder):
-    """A missing file or key means "on". A file that cannot be read means "off", as it does for owner-ask."""
+    """(the switches, the digests of their descriptions). For the panel's own switch a missing file or key means "on",
+    and a file that cannot be used means "off", as it does for owner-ask."""
     data, is_there = _read_own_object(folder, "settings", "addons.json")
+    switches, described = _stored_switches(data)
+    return {SWITCH: _is_inbox_on(data, is_there), **switches}, described
+
+
+def _is_inbox_on(data, is_there):
     if not is_there:
-        return {SWITCH: True}
+        return True
     switches = data.get("switches", {}) if data is not None else None
-    return {SWITCH: isinstance(switches, dict) and switches.get(SWITCH, True) is True}
+    return isinstance(switches, dict) and switches.get(SWITCH, True) is True
+
+
+def _stored_switches(data):
+    """({id: bool}, {id: digest}): what keeps the rules in the object of settings/addons.json, or in None."""
+    switches, described = ((data or {}).get(key) for key in ("switches", "described"))
+    kept = {switch_id: on for switch_id, on in _items(switches)
+            if reports.ADDON_ID_PATTERN.fullmatch(switch_id) and type(on) is bool}
+    return kept, {switch_id: digest for switch_id, digest in _items(described)
+                  if switch_id in kept and switch_id != SWITCH and _fits(digest, cards.DIGEST_PATTERN)}
+
+
+def _switches_file(switches, described):
+    content = {"format": 1, "switches": switches}
+    kept = {switch_id: digest for switch_id, digest in described.items() if switch_id in switches and digest}
+    return {**content, "described": kept} if kept else content
+
+
+def _items(value):
+    return value.items() if isinstance(value, dict) else ()
 
 
 def _read_later(folder):
@@ -655,6 +755,15 @@ def _read_own_object(folder, subfolder, name):
         return None, True
     data, _ = cards.parse_json_object(raw)
     return data, True
+
+
+@contextlib.contextmanager
+def _opened_path(folder, *names):
+    """The open folder below `folder` that is reached through these names, one by one."""
+    with contextlib.ExitStack() as opened:
+        for name in names:
+            folder = opened.enter_context(_opened(safe_read.open_subfolder(folder, name)))
+        yield folder
 
 
 @contextlib.contextmanager

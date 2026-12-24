@@ -6,16 +6,12 @@ session can only read. The formats and their limits are in devenv_panel/cards.py
 """
 
 import argparse
-import contextlib
 import datetime
-import errno
 import json
 import os
 from pathlib import Path
 import secrets
-import stat
 import sys
-import tempfile
 import time
 
 INSTALLED_LIBRARY = Path("/opt/devenv/lib")
@@ -36,10 +32,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(library_folder()))
 
 from devenv_panel import cards  # noqa: E402
+from devenv_panel.session_side import (  # noqa: E402
+    PANEL_DIR, UNREADABLE_SETTINGS, PanelFolders, SettingsUnreadable, read_bytes, write_replacing)
 
-PANEL_DIR = Path("/run/devenv/panel")
 SWITCH = "inbox"
-UNREADABLE_SETTINGS = "the settings of the owner panel cannot be read"
 SET_BY_OWNER_ASK = ("format", "id", "created")
 # The name the user gives to the agent of a card that has no `agent`.
 ASKED_BY_VARIABLE = "DEVENV_ASKED_BY"
@@ -66,21 +62,13 @@ ask for those in the terminal. If the text changes the scope of the task or goes
 terminal too."""
 
 
-class Panel:
-    """The folders a session has of the owner panel."""
+class Panel(PanelFolders):
+    """The cards of this session and the answers to them."""
 
     def __init__(self, root):
-        self.root = root
-        self.cards = root / "requests" / "cards"
-        self.done = root / "requests" / "done"
-        self.answers = root / "answers"
-        self.settings = root / "settings" / "addons.json"
-        self.capabilities = root / "settings" / "capabilities.json"
-
-    def missing_mounts_reason(self):
-        if all((self.root / name).is_dir() for name in ("requests", "answers", "settings")):
-            return None
-        return "this session has no owner panel"
+        super().__init__(root)
+        self.cards = self.requests / "cards"
+        self.done = self.requests / "done"
 
     def no_inbox_reason(self):
         """Why a new card cannot go to the panel, or None."""
@@ -88,14 +76,8 @@ class Panel:
 
     def switch_reason(self):
         try:
-            raw = read_bytes(self.settings)
-        except OSError:
-            return UNREADABLE_SETTINGS
-        if raw is None:
-            return None
-        data, errors = cards.parse_json_object(raw)
-        switches = None if errors else data.get("switches", {})
-        if not isinstance(switches, dict):
+            switches = self.stored_switches()
+        except SettingsUnreadable:
             return UNREADABLE_SETTINGS
         if switches.get(SWITCH, True) is not True:
             return f"the switch {SWITCH} of the owner panel is off"
@@ -103,17 +85,8 @@ class Panel:
 
     def later_card_keys(self):
         """The keys of cards.LATER_CARD_KEYS that the panel takes. None of them when it does not say: an older panel."""
-        try:
-            raw = read_bytes(self.capabilities)
-        except OSError:
-            return ()
-        if raw is None:
-            return ()
-        data, errors = cards.parse_json_object(raw)
-        if errors or type(data.get("format")) is not int or data["format"] != cards.FORMAT_VERSION:
-            return ()
-        named = data.get("card_keys")
-        return tuple(key for key in cards.LATER_CARD_KEYS if key in named) if isinstance(named, list) else ()
+        named = self.capabilities_named("card_keys")
+        return tuple(key for key in cards.LATER_CARD_KEYS if key in named)
 
     def card_path(self, card_id):
         return self.cards / f"{card_id}.json"
@@ -450,40 +423,8 @@ def read_card_input(file):
         return stream.read(cards.MAX_FILE_BYTES + 1)
 
 
-def read_bytes(path):
-    """None when there is no such file."""
-    try:
-        return read_up_to_the_limit(path)
-    except FileNotFoundError:
-        return None
-
-
-def read_up_to_the_limit(path):
-    """One byte over the limit is enough for the parser to refuse the file.
-
-    Only a regular file is read, and anything else is an OSError: a FIFO would keep the program waiting for ever.
-    """
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", str(path))
-        with open(descriptor, "rb", closefd=False) as stream:
-            return stream.read(cards.MAX_FILE_BYTES + 1)
-    finally:
-        os.close(descriptor)
-
-
 def write_json(path, value):
-    """Under another name first, so that a reader never meets half a file."""
-    data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-        os.replace(temporary, path)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary)
+    write_replacing(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def now():

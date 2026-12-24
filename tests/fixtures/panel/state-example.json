@@ -3,7 +3,7 @@
   "now": "2026-12-24T12:30:00Z",
   "lang": "ru",
   "workspace": {"path": "/home/dev/work/shop", "name": "shop"},
-  "switches": {"inbox": true},
+  "switches": {"inbox": true, "baseline": false, "old-tool": false},
   "host_run_configured": true,
   "sessions": [
     {
@@ -443,7 +443,9 @@
           "agents": ["claude", "codex", "agy"],
           "configured": {},
           "order": 0,
-          "switch": {"id": "inbox", "on": true},
+          "switch": {"id": "inbox", "on": true, "changed": false, "digest": null},
+          "status": null,
+          "reports_left_out": false,
           "warnings": []
         },
         {
@@ -458,6 +460,21 @@
           "configured": {"en": "always there", "ru": "всегда доступно"},
           "order": 20,
           "switch": null,
+          "status": [
+            {
+              "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+              "state": "ok",
+              "summary": "12 checks passed",
+              "reported": "2026-12-24T12:04:00Z"
+            },
+            {
+              "start": "devenv-shop-1a2b3c4d-agy-1.20261224T110000Z.c0ffee01",
+              "state": "fail",
+              "summary": "2 of 12 checks failed: the guard of the main branch, the git hooks",
+              "reported": "2026-12-24T11:01:30Z"
+            }
+          ],
+          "reports_left_out": false,
           "warnings": []
         },
         {
@@ -468,8 +485,46 @@
           "agents": ["claude"],
           "configured": {"en": "on request"},
           "order": 40,
-          "switch": null,
+          "switch": {
+            "id": "baseline",
+            "on": false,
+            "changed": true,
+            "digest": "b440f0f2e3fe79a06c03201637fd4497c625693bad8b39c627a6d8c6fd056d78"
+          },
+          "status": null,
+          "reports_left_out": false,
           "warnings": ["unknown key: run"]
+        },
+        {
+          "id": "reports",
+          "source": "workspace",
+          "title": {"en": "Daily reports", "ru": "Ежедневные отчёты"},
+          "what": {"en": "Writes one page about the finished work at the end of a session."},
+          "agents": ["claude", "codex"],
+          "configured": {},
+          "order": 60,
+          "switch": {
+            "id": "reports",
+            "on": null,
+            "changed": false,
+            "digest": "64c42ee2105541ece2dd9c3056812a881863b7b22b28ac8fca580f077b54960a"
+          },
+          "status": [],
+          "reports_left_out": false,
+          "warnings": []
+        },
+        {
+          "id": "old-tool",
+          "source": "stored",
+          "title": {},
+          "what": {},
+          "agents": [],
+          "configured": {},
+          "order": 9999,
+          "switch": {"id": "old-tool", "on": false, "changed": true, "digest": null},
+          "status": null,
+          "reports_left_out": false,
+          "warnings": []
         }
       ],
       "read_at": "2026-12-24T12:29:58Z",

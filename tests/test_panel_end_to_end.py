@@ -24,7 +24,7 @@ TIMEOUT_SECONDS = 30
 EXIT_NO_PANEL = 3
 
 
-class EndToEndTest(unittest.TestCase):
+class EndToEndTestCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -32,8 +32,7 @@ class EndToEndTest(unittest.TestCase):
         self.addCleanup(self.state.close)
         self.claude = self.state.start_session("claude")
         self.codex = self.state.start_session("codex")
-        self.panel = state.Panel(str(self.state.folder), str(self.state.workspace),
-                                 units=())
+        self.panel = state.Panel(str(self.state.folder), str(self.state.workspace), units=UNITS)
         self.token = server.new_token()
         page = write_page_files(Path(folder.name) / "static", UNITS)
         self.server = server.PanelServer(self.panel, self.token, 0, static_folder=page)
@@ -62,6 +61,8 @@ class EndToEndTest(unittest.TestCase):
         return subprocess.run(session.owner_ask_command(*arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, encoding="utf-8", timeout=TIMEOUT_SECONDS)
 
+
+class EndToEndTest(EndToEndTestCase):
     def test_should_show_the_cards_of_both_sessions(self):
         first, second = self.claude.submit(**CHOICE_CARD), self.codex.submit(**HTML_CARD)
         self.assertEqual({card_id: entry["start"] for card_id, entry in self.cards().items()},
@@ -109,6 +110,51 @@ class EndToEndTest(unittest.TestCase):
     def test_should_send_the_sessions_to_the_terminal_when_the_switch_is_off(self):
         self.call("/api/switch", {"id": "inbox", "on": False})
         self.assertEqual(self.ask(self.claude, "status").returncode, EXIT_NO_PANEL)
+
+
+class AddonEndToEndTest(EndToEndTestCase):
+    """A tool of the workspace asks for a switch and reports; the owner clicks; nothing of the launcher is changed."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.state.workspace / ".agents" / "addons"
+        folder.mkdir(parents=True)
+        (folder / "selftest.conf").write_text("title=Session self-test\nswitch=yes\nstatus=session\n")
+        self.panel.announce()
+
+    def entry(self):
+        return self.call("/api/state")["units"]["addons"]["data"][1]
+
+    def click(self, on):
+        """As the page does: with the digest that the state gave it."""
+        seen = {} if on is None else {"seen": self.entry()["switch"]["digest"]}
+        self.call("/api/switch", {"id": "selftest", "on": on, **seen})
+
+    def switch_in(self, session):
+        """(what a tool in the session gets, its exit code)."""
+        run = subprocess.run(session.panel_addon_command("switch", "selftest"), stdout=subprocess.PIPE, text=True,
+                             timeout=TIMEOUT_SECONDS)
+        return run.stdout, run.returncode
+
+    def test_should_give_the_click_of_the_owner_to_the_tool_in_every_session(self):
+        seen = [self.switch_in(self.claude)]
+        for on in (True, False, None):
+            self.click(on)
+            seen.append(self.switch_in(self.claude))
+            self.assertEqual(self.switch_in(self.codex), seen[-1])
+            shown = self.entry()["switch"]
+            self.assertEqual((shown["on"], shown["changed"]), (on, False))
+        self.assertEqual(seen, [("unset\n", 2), ("on\n", 0), ("off\n", 1), ("unset\n", 2)])
+
+    def test_should_leave_the_cards_alone_when_the_switch_of_a_tool_is_off(self):
+        self.click(False)
+        self.assertEqual(self.ask(self.claude, "status").returncode, 0)
+
+    def test_should_show_the_reports_of_the_sessions(self):
+        self.codex.report("selftest", "fail", "die Prüfung")
+        self.claude.report("selftest", "running")
+        shown = [(report["start"], report["state"], report["summary"]) for report in self.entry()["status"]]
+        self.assertEqual(shown, [(self.claude.start, "running", ""), (self.codex.start, "fail", "die Prüfung")])
 
 
 if __name__ == "__main__":

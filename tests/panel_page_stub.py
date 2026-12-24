@@ -36,6 +36,7 @@ SECURITY_HEADERS = {
 }
 TOKEN_HEADER = "X-Devenv-Panel-Token"
 ERROR_STATUS = {"bad-request": 400, "forbidden": 403, "no-such-card": 404, "no-such-switch": 404,
+                "description-changed": 404,
                 "card-changed": 409, "already-answered": 409, "not-answerable": 409, "session-not-connected": 409}
 MAX_BODY_BYTES = 16 * 1024
 ANSWER_KEYS = ("choice", "text", "seen")
@@ -81,12 +82,24 @@ def apply_later(state, body):
 
 
 def apply_switch(state, body):
-    if body.get("id") not in state["switches"]:
+    switch_id, on, seen = map(body.get, ("id", "on", "seen"))
+    needs_seen = on is not None and switch_id != "inbox"
+    if (set(body) != ({"id", "on", "seen"} if needs_seen else {"id", "on"}) or type(on) not in (bool, type(None))
+            or (on is None and switch_id == "inbox")
+            or (needs_seen and not re.fullmatch(r"[0-9a-f]{64}", str(seen)))):
+        raise ApiError("bad-request")
+    addons = state["units"]["addons"]["data"]
+    addon = next((addon for addon in addons if addon["switch"] and addon["switch"]["id"] == switch_id), None)
+    if addon is None or (needs_seen and addon["switch"]["digest"] is None):
         raise ApiError("no-such-switch")
-    state["switches"][body["id"]] = bool(body.get("on"))
-    for addon in state["units"]["addons"]["data"]:
-        if addon["switch"] and addon["switch"]["id"] == body["id"]:
-            addon["switch"]["on"] = bool(body.get("on"))
+    if needs_seen and seen != addon["switch"]["digest"]:
+        raise ApiError("description-changed")
+    if addon["source"] == "stored":
+        addons.remove(addon)
+    addon["switch"].update(on=on, changed=False)
+    state["switches"].pop(switch_id, None)
+    if on is not None:
+        state["switches"][switch_id] = on
 
 
 WRITES = {"/api/answer": apply_answer, "/api/later": apply_later, "/api/switch": apply_switch}

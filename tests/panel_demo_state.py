@@ -18,6 +18,7 @@ import threading
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 OWNER_ASK = REPOSITORY / "panel" / "owner-ask"
+PANEL_ADDON = REPOSITORY / "panel" / "panel-addon"
 PANEL = REPOSITORY / "panel" / "devenv-panel"
 SLUG = "shop-1a2b3c4d"
 PROCESS_TIMEOUT_SECONDS = 30
@@ -59,8 +60,9 @@ class FakeSession:
         self.requests = self.folder / "requests"
         self.cards = self.requests / "cards"
         self.done = self.requests / "done"
+        self.status = self.requests / "status"
         self.answers = self.folder / "answers"
-        for folder in (self.folder, self.requests, self.cards, self.done, self.answers):
+        for folder in (self.folder, self.requests, self.cards, self.done, self.status, self.answers):
             folder.mkdir(mode=0o700)
         self.lock = self.folder / "alive.lock"
         self.lock.touch(0o600)
@@ -86,6 +88,14 @@ class FakeSession:
 
     def owner_ask_command(self, *arguments):
         return [sys.executable, "-I", str(OWNER_ASK), *arguments, "--panel-dir", str(self.panel_dir)]
+
+    def panel_addon_command(self, *arguments):
+        return [sys.executable, "-I", str(PANEL_ADDON), *arguments, "--panel-dir", str(self.panel_dir)]
+
+    def report(self, addon_id, state, summary=""):
+        """Reports with panel-addon, which needs a panel that has announced itself."""
+        subprocess.run(self.panel_addon_command("report", addon_id, state, summary), check=True,
+                       timeout=PROCESS_TIMEOUT_SECONDS)
 
     def submit(self, **fields):
         """Sends a card with owner-ask and returns its id."""
@@ -175,6 +185,7 @@ what.ru=Показывает, что защита и правила в сесс�
 agents=claude,codex,agy
 configured=always there
 configured.ru=всегда доступно
+status=session
 order=20
 """,
     "baseline": """\
@@ -182,7 +193,17 @@ title=Baseline of owner load
 what=Counts how much the agents write to the owner. The numbers go into one file.
 agents=claude
 configured=on request
+switch=yes
 order=40
+""",
+    "reports": """\
+title=Daily reports
+title.ru=Ежедневные отчёты
+what=Writes one page about the finished work at the end of a session.
+agents=claude,codex
+switch=yes
+status=session
+order=60
 """,
 }
 
@@ -212,16 +233,44 @@ def write_workspace(workspace):
         (addons / f"{addon_id}.conf").write_text(text, encoding="utf-8")
 
 
-def answer_first_option(state, session, card_id):
-    """Through the panel's own code, so that the page shows the card as sent."""
+def owners_panel(state):
+    """The panel's own code, for what the owner does on the page."""
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(REPOSITORY / "panel"))
-    from devenv_panel.cards import card_digest
     from devenv_panel.state import Panel
 
-    panel = Panel(str(state.folder), str(state.workspace), units=())
+    return Panel(str(state.folder), str(state.workspace), units=())
+
+
+def answer_first_option(panel, session, card_id):
+    """The page then shows the card as sent."""
+    from devenv_panel.cards import card_digest
+
     digest = card_digest((session.cards / f"{card_id}.json").read_bytes())
     panel.answer({"start": session.start, "card": card_id, "card_sha256": digest, "choice": 1})
+
+
+def turn_off(panel, path):
+    """The owner's click on "Off" for the description in `path`."""
+    from devenv_panel.cards import card_digest
+
+    panel.set_switch({"id": path.stem, "on": False, "seen": card_digest(path.read_bytes())})
+
+
+def turn_off_and_change(state, panel, addon_id):
+    """The page then says that the description changed after the click."""
+    path = state.workspace / ".agents" / "addons" / f"{addon_id}.conf"
+    turn_off(panel, path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("what.ru=Считает, сколько агенты пишут владельцу.\n")
+
+
+def turn_off_and_remove(state, panel, addon_id):
+    """The page then shows the stored value without a description."""
+    path = state.workspace / ".agents" / "addons" / f"{addon_id}.conf"
+    path.write_text("switch=yes\n", encoding="utf-8")
+    turn_off(panel, path)
+    path.unlink()
 
 
 def build(root):
@@ -235,9 +284,15 @@ def build(root):
     for card in (HOST_RUN_CARD, CONFIRM_CARD, NOTE_CARD):
         codex.submit(**card)
     agy.submit(**{**CHOICE_CARD, "title": "How often to retry the budget service", "blocking": False})
+    panel = owners_panel(state)
+    panel.announce()
+    claude.report("selftest", "ok", "12 checks passed")
+    agy.report("selftest", "fail", "2 of 12 checks failed: the guard of the main branch, the git hooks")
+    turn_off_and_change(state, panel, "baseline")
+    turn_off_and_remove(state, panel, "old-tool")
     agy.disconnect()
     answered = codex.submit(**{**CONFIRM_CARD, "title": "Keep the old export format"})
-    answer_first_option(state, codex, answered)
+    answer_first_option(panel, codex, answered)
     return state
 
 

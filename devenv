@@ -709,7 +709,8 @@ panel_value() {
 # the launcher's own two files can go.
 panel_discard() {
     rm -f -- "$1/alive.lock" "$1/session.tmp" 2>/dev/null || :
-    rmdir -- "$1/requests/cards" "$1/requests/done" "$1/requests" "$1/answers" "$1" 2>/dev/null || :
+    rmdir -- "$1/requests/cards" "$1/requests/done" "$1/requests/status" \
+        "$1/requests" "$1/answers" "$1" 2>/dev/null || :
 }
 
 # Makes this start's folders, takes its lock and sets PANEL_ARGS. Every step
@@ -776,7 +777,8 @@ setup_panel() {
         fi
     done
     if ! mkdir -m 700 -- "${dir}/requests" "${dir}/requests/cards" \
-            "${dir}/requests/done" "${dir}/answers" 2>/dev/null; then
+            "${dir}/requests/done" "${dir}/requests/status" \
+            "${dir}/answers" 2>/dev/null; then
         panel_discard "${dir}"
         panel_off "start folder: cannot make the folders in ${dir}."
         return 1

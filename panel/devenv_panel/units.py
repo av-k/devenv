@@ -15,7 +15,7 @@ import time
 from typing import Callable, Optional
 
 from devenv_panel import addons, board, cards, safe_read
-from devenv_panel.output import MAX_NOTICES_PER_SOURCE, at_most, is_notice, notice, to_json, where_it_failed
+from devenv_panel.output import MAX_NOTICES_PER_SOURCE, is_notice, notice, to_json, where_it_failed
 
 ID_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,30}")
 SCRIPT_PATTERN = re.compile(r"[a-z0-9-]+\.js")
@@ -49,18 +49,30 @@ class Unit:
 @dataclasses.dataclass(frozen=True)
 class Context:
     """All that a reader gets. `workspace` is the open directory, valid during the call; `switches` and `sessions`
-    are copies of those in the state object."""
+    are copies of those in the state object.
+
+    `described` is {id: the digest of the description at the click} for the stored switches.
+    `session_file(start, name, most_bytes)` gives the bytes of a status file of one of `sessions`, or None when there
+    is none, and raises `safe_read.Refused`.
+    """
 
     workspace: int
     now: datetime.datetime
     switches: dict
     sessions: tuple
+    described: dict
+    session_file: Callable
+
+
+def no_session_file(start, name, most_bytes):
+    """The `session_file` of a reader without the folders of the sessions."""
+    return None
 
 
 UNITS = (
     Unit(id="conveyor", read=board.read_unit, most_bytes=512 * 1024, folder="docs",
          script="conveyor.js", style="conveyor.css"),
-    Unit(id="addons", read=addons.read_unit, most_bytes=320 * 1024, folder=".agents/addons",
+    Unit(id="addons", read=addons.read_unit, most_bytes=384 * 1024, folder=".agents/addons",
          script="addons.js", style="addons.css"),
     Unit(id="help", script="help.js", style="help.css"),
 )
@@ -111,12 +123,13 @@ class UnitReader:
         # For the fields of the units and `_reported`. Never held during a read.
         self._bookkeeping = threading.Lock()
 
-    def read(self, switches, sessions):
-        """({unit id: its entry in the state object}, the notices of all units)."""
+    def read(self, switches, sessions, described=None, session_file=no_session_file):
+        """({unit id: its entry in the state object}, the notices of all units). The arguments are for `Context`."""
+        settings = (dict(switches), dict(described or {}))
         with _FolderOpenedOnce(self._workspace) as workspace:
             for unit_state in self._units:
-                if self._claim(unit_state, switches):
-                    self._read_claimed(unit_state, workspace, switches, sessions)
+                if self._claim(unit_state, settings):
+                    self._read_claimed(unit_state, workspace, settings, sessions, session_file)
         with self._bookkeeping:
             entries = {unit_state.unit.id: self._entry(unit_state) for unit_state in self._units}
             return entries, _joined_notices(self._units)
@@ -127,31 +140,31 @@ class UnitReader:
             for unit_state in self._units:
                 unit_state.is_due = True
 
-    def _claim(self, unit_state, switches):
+    def _claim(self, unit_state, settings):
         """Whether the caller must read the unit now."""
         with self._bookkeeping:
             if unit_state.is_running:
                 return False
             now = self._clock()
-            # The switches too: a request from before a write can take the unit after `make_due`, with the old ones.
-            if not (unit_state.is_due or unit_state.switches != switches
+            # The settings too: a request from before a write can take the unit after `make_due`, with the old ones.
+            if not (unit_state.is_due or unit_state.settings != settings
                     or now - unit_state.started >= unit_state.unit.refresh_seconds):
                 return False
             unit_state.is_running, unit_state.is_due = True, False
-            unit_state.started, unit_state.switches = now, dict(switches)
+            unit_state.started, unit_state.settings = now, settings
             return True
 
-    def _read_claimed(self, unit_state, workspace, switches, sessions):
+    def _read_claimed(self, unit_state, workspace, settings, sessions, session_file):
         result = None
         try:
-            result = self._result(unit_state.unit, workspace, switches, sessions)
+            result = self._result(unit_state.unit, workspace, settings, sessions, session_file)
         finally:
             with self._bookkeeping:
                 unit_state.is_running = False
                 if result:
                     unit_state.entry, unit_state.notices = result
 
-    def _result(self, unit, workspace, switches, sessions):
+    def _result(self, unit, workspace, settings, sessions, session_file):
         """(the entry, the notices). Trouble in one unit must not take the cards or another unit off the page."""
         now = self._now()
         read_at = cards.utc_time(now)
@@ -160,7 +173,9 @@ class UnitReader:
         except (OSError, safe_read.Refused):
             return _entry(None, read_at, "failed"), [_workspace_notice(".", "unreadable")]
         try:
-            context = Context(folder, now, dict(switches), tuple(dict(session) for session in sessions))
+            switches, described = map(dict, settings)
+            context = Context(workspace=folder, now=now, switches=switches, described=described,
+                              sessions=tuple(dict(session) for session in sessions), session_file=session_file)
             data, notices = unit.read(context)
             size = len(to_json(data))
             _check_notices(notices)
@@ -195,7 +210,8 @@ class _UnitState:
         self.is_running = False
         self.is_due = True
         self.started = None
-        self.switches = None
+        # (the switches, the digests) of the last read.
+        self.settings = None
 
 
 class _FolderOpenedOnce:
@@ -240,8 +256,24 @@ def _joined_notices(unit_states):
                 units.append(unit_state.unit)
     if len(notices) <= MAX_NOTICES_PER_SOURCE:
         return notices
-    first_cut_unit = units[MAX_NOTICES_PER_SOURCE - 1]
-    return at_most(notices, MAX_NOTICES_PER_SOURCE, _unit_notice(first_cut_unit, "too-many"))
+    # As many as leave room for one marker of each kind that is cut: the reports of the sessions must not end as "too
+    # many descriptions".
+    for most in reversed(range(MAX_NOTICES_PER_SOURCE)):
+        kept, markers = notices[:most], []
+        for one, unit in zip(notices[most:], units[most:]):
+            marker = _too_many_like(one, unit)
+            if marker not in kept and marker not in markers:
+                markers.append(marker)
+        if most + len(markers) <= MAX_NOTICES_PER_SOURCE:
+            break
+    return [*kept, *markers][:MAX_NOTICES_PER_SOURCE]
+
+
+def _too_many_like(one, unit):
+    """The marker for a notice that is cut."""
+    if one["source"] == "session":
+        return notice("session", "", one["file"].partition("/")[0], "too-many")
+    return _unit_notice(unit, "too-many")
 
 
 def _unit_notice(unit, problem):

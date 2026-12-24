@@ -42,14 +42,17 @@ MAX_AGENT_CHARS = 40
 MAX_DETAILS_CHARS = 300
 MAX_ANSWER_TEXT_CHARS = 2000
 
-# U+202A to U+202E and U+2066 to U+2069: they can show a text in another order than it is.
-DIRECTION_MARKS = frozenset(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
-# Cc: control characters. Cs: half of a surrogate pair, which cannot be written as UTF-8.
-FORBIDDEN_CATEGORIES = ("Cc", "Cs")
+# U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069: they can show a text in another order than it is.
+DIRECTION_MARKS = frozenset(map(chr, [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
+# Cc: control characters. Cs: half of a surrogate pair, which cannot be written as UTF-8. Zl and Zp: U+2028 and
+# U+2029, which separate lines and paragraphs.
+FORBIDDEN_CATEGORIES = ("Cc", "Cs", "Zl", "Zp")
 # The same two sets as classes of characters, without and with the line feed: a loop in Python over a long text
 # costs too much when the page asks again every few seconds.
-FORBIDDEN_IN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
-FORBIDDEN_IN_LINES = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
+FORBIDDEN_IN_TEXT = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+FORBIDDEN_IN_LINES = re.compile(
+    r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 
 KINDS = ("choice", "confirm", "text", "host-run", "stop", "note")
 ANSWERABLE_KINDS = ("choice", "confirm", "text", "note")
@@ -105,10 +108,10 @@ def validate_card(data):
     """
     if not isinstance(data, dict):
         return None, ["the card: must be one JSON object"]
-    fields = _Fields(data, CARD_KEYS, REQUIRED_CARD_KEYS)
+    fields = Fields(data, CARD_KEYS, REQUIRED_CARD_KEYS)
     fields.format_version()
     fields.check("id", _is_card_id, "must look like q-YYYYMMDDTHHMMSSZ-<8 hex digits>")
-    fields.check("created", _is_time, "must be a UTC time like 2026-12-24T12:05:12Z")
+    fields.check("created", is_time, "must be a UTC time like 2026-12-24T12:05:12Z")
     fields.check("kind", lambda value: value in KINDS, f"must be one of: {', '.join(KINDS)}")
     fields.check("blocking", lambda value: type(value) is bool, "must be true or false")
     fields.check("wake", lambda value: value in WAKE_VALUES, f"must be one of: {', '.join(WAKE_VALUES)}")
@@ -134,11 +137,11 @@ def validate_answer(data, card):
     kind = card["kind"]
     if kind not in ANSWERABLE_KINDS:
         return None, [f"kind: a {kind} card takes no answer"]
-    fields = _Fields(data, ANSWER_KEYS, REQUIRED_ANSWER_KEYS)
+    fields = Fields(data, ANSWER_KEYS, REQUIRED_ANSWER_KEYS)
     fields.format_version()
     fields.check("card", lambda value: value == card["id"], "must be the id of this card")
     fields.check("card_sha256", _is_digest, "must be 64 hex digits")
-    fields.check("answered", _is_time, "must be a UTC time like 2026-12-24T12:09:40Z")
+    fields.check("answered", is_time, "must be a UTC time like 2026-12-24T12:09:40Z")
     allowed = ANSWER_CONTENT_KEYS[kind]
     for key in ANSWER_KEYS:
         if key in data and key not in REQUIRED_ANSWER_KEYS and key not in allowed:
@@ -158,17 +161,17 @@ def validate_closing_note(data):
     """Returns (note, []), or (None, errors)."""
     if not isinstance(data, dict):
         return None, ["the note: must be one JSON object"]
-    fields = _Fields(data, CLOSING_NOTE_KEYS, CLOSING_NOTE_KEYS)
+    fields = Fields(data, CLOSING_NOTE_KEYS, CLOSING_NOTE_KEYS)
     fields.format_version()
     fields.check("card", _is_card_id, "must be a card id")
-    fields.check("closed", _is_time, "must be a UTC time like 2026-12-24T12:09:40Z")
+    fields.check("closed", is_time, "must be a UTC time like 2026-12-24T12:09:40Z")
     fields.check("reason", lambda value: value in CLOSING_REASONS, f"must be one of: {', '.join(CLOSING_REASONS)}")
     return fields.result()
 
 
 def check_agent(value):
     """Returns (the stripped name, []) for a text that fits the `agent` of a card, or (None, errors)."""
-    fields = _Fields({"agent": value}, ("agent",), ())
+    fields = Fields({"agent": value}, ("agent",), ())
     return fields.text("agent", MAX_AGENT_CHARS), fields.errors
 
 
@@ -190,7 +193,17 @@ def new_card_id(now, random_hex):
     return card_id
 
 
-class _Fields:
+def is_time(value):
+    if not isinstance(value, str) or not TIME_PATTERN.fullmatch(value):
+        return False
+    try:
+        datetime.datetime.strptime(value, TIME_FORMAT)
+    except ValueError:
+        return False
+    return True
+
+
+class Fields:
     """The keys of one JSON object: collects the errors and the checked values."""
 
     def __init__(self, data, known, required, prefix=""):
@@ -216,7 +229,7 @@ class _Fields:
         self.check("format", lambda value: type(value) is int and value == FORMAT_VERSION,
                    f"must be the number {FORMAT_VERSION}")
 
-    def text(self, key, limit, line_feeds=False):
+    def text(self, key, limit, line_feeds=False, fewest=1):
         """Returns the stripped text, or None when the key is absent or its value is refused."""
         if key not in self.data:
             return None
@@ -226,8 +239,8 @@ class _Fields:
             self.fail(key, "must be a text")
         elif forbidden.search(value):
             self.fail(key, "holds a control character or a direction mark")
-        elif not 1 <= len(value.strip()) <= limit:
-            self.fail(key, f"must be 1 to {limit} characters")
+        elif not fewest <= len(value.strip()) <= limit:
+            self.fail(key, f"must be {fewest} to {limit} characters")
         else:
             self.values[key] = value.strip()
             return self.values[key]
@@ -253,7 +266,7 @@ def _check_options(fields, kind):
         if not isinstance(option, dict):
             fields.fail(f"options[{number}]", "must be an object")
             continue
-        item = _Fields(option, OPTION_KEYS, OPTION_KEYS, prefix=f"options[{number}].")
+        item = Fields(option, OPTION_KEYS, OPTION_KEYS, prefix=f"options[{number}].")
         item.text("label", MAX_LABEL_CHARS)
         item.text("leads_to", MAX_LEADS_TO_CHARS)
         fields.errors += item.errors
@@ -358,16 +371,6 @@ def _is_card_id(value):
 
 def _is_digest(value):
     return isinstance(value, str) and DIGEST_PATTERN.fullmatch(value) is not None
-
-
-def _is_time(value):
-    if not isinstance(value, str) or not TIME_PATTERN.fullmatch(value):
-        return False
-    try:
-        datetime.datetime.strptime(value, TIME_FORMAT)
-    except ValueError:
-        return False
-    return True
 
 
 def _is_script_path(path):

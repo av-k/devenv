@@ -183,10 +183,13 @@ class ReadTest(ReaderTestCase):
     def test_should_give_a_reader_copies(self):
         def read(context):
             context.switches.clear()
+            context.described.clear()
             context.sessions[0].clear()
             return None, []
-        self.read(self.reader(unit(read=read)))
-        self.assertEqual((SWITCHES, SESSIONS), ({"inbox": True}, [{"start": "a", "name": "claude"}]))
+        described = {"tool": "a"}
+        in_time(self.reader(unit(read=read)).read, SWITCHES, SESSIONS, described)
+        self.assertEqual((SWITCHES, SESSIONS, described),
+                         ({"inbox": True}, [{"start": "a", "name": "claude"}], {"tool": "a"}))
 
     def test_should_open_the_workspace_once_for_the_units_that_are_due_and_not_at_all_for_none(self):
         opened = []
@@ -242,6 +245,13 @@ class DueTest(ReaderTestCase):
         self.read(reader, {"inbox": True})
         self.read(reader, {"inbox": False})
         self.assertEqual([context.switches for context in contexts], [{"inbox": True}, {"inbox": False}])
+
+    def test_should_read_again_when_only_a_digest_is_another(self):
+        counted, contexts = self.counting()
+        reader = self.reader(counted)
+        for described in ({"tool": "a"}, {"tool": "a"}, {"tool": "b"}):
+            in_time(reader.read, SWITCHES, SESSIONS, described)
+        self.assertEqual([context.described for context in contexts], [{"tool": "a"}, {"tool": "b"}])
 
     def test_should_keep_the_notices_until_the_next_read(self):
         found = workspace_notice("a.txt", "too-large")
@@ -358,6 +368,19 @@ class SizeTest(ReaderTestCase):
                                         unit("b", read, folder="docs")))[1]
         self.assertEqual((len(notices), notices[0]["file"], notices[-1]),
                          (10, "a", workspace_notice("docs", "too-many")))
+
+
+    def test_should_keep_a_marker_of_each_kind_that_is_cut(self):
+        def of_sessions(file, problem="invalid", start="a"):
+            return {**workspace_notice(file, problem), "source": "session", "start": start}
+        status = [of_sessions(f"status/{number}.json") for number in range(20)]
+        too_many = of_sessions("status", "too-many", start="")
+        for notices, last in ((status, [too_many]), ([*status, too_many], [too_many]),
+                              ([workspace_notice(f"{number}.conf", "invalid") for number in range(12)] + status,
+                               [workspace_notice("docs", "too-many"), too_many])):
+            with self.subTest(last=last):
+                shown = self.read(self.reader(unit(read=lambda context: (None, notices), folder="docs")))[1]
+                self.assertEqual(shown, [*notices[:10 - len(last)], *last])
 
 
 class AtTheSameTimeTest(ReaderTestCase):
@@ -481,8 +504,9 @@ class PanelTest(PanelTestCase):
         core = panel.read_core()
         whole = panel.with_units(core)
         self.assertEqual((core["notices"], "units" in core), ([], False))
-        self.assertEqual({key: whole[key] for key in core if key != "notices"},
-                         {key: core[key] for key in core if key != "notices"})
+        the_same = core.keys() - {"notices", "described"}
+        self.assertEqual({key: whole[key] for key in the_same}, {key: core[key] for key in the_same})
+        self.assertEqual(whole.keys() - core.keys() | core.keys() - whole.keys(), {"units", "described"})
         self.assertEqual((whole["notices"], whole["units"]["reports"]["data"]), ([workspace_notice("a", "cut")], 1))
 
     def test_should_stay_under_the_size_bound_of_the_state_with_a_huge_notice(self):

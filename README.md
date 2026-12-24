@@ -465,8 +465,8 @@ port. A second panel cannot use a port that is taken.
 ### What you see
 
 The page has four tabs: **Questions** (the cards), **Conveyor** (the state of the
-tickets), **Add-ons** (tool descriptions, one switch, and *notices* about
-files the panel could not use) and **Help**. Blocking cards come first, and
+tickets), **Add-ons** (tool descriptions with their switches and reports, and
+*notices* about files the panel could not use) and **Help**. Blocking cards come first, and
 within them the oldest. A list at the side shows the sessions, with their
 `--role`.
 
@@ -631,14 +631,15 @@ or backquotes).
 ```
 <state folder>/
   shop-1a2b3c4d/                 one per directory: its name and a checksum
-    settings/addons.json         the switch
-    settings/capabilities.json   card keys this panel takes
+    settings/addons.json         the switches you set
+    settings/capabilities.json   what this panel takes: card keys, reports
     owner/later.json             the cards you put off
     sessions/<start>/            one per session start
       session                    name, agent, role and more
       alive.lock
       requests/cards/            open cards
       requests/done/             notes about closed cards
+      requests/status/           reports of the tools
       answers/                   your answers
 ```
 
@@ -703,8 +704,82 @@ order=20
 `title`, `what` and `configured` are free text; each takes a Russian variant,
 such as `title.ru`. `agents` is a list of `claude`, `codex` and `agy`. `order` is
 a number from 0 to 9999, 1000 by default. The id is made of lowercase letters,
-digits and `-`; `inbox` is taken by the panel. The files are text only: they add
-no switch and no command, and nothing runs or sources them.
+digits and `-`, at most 40; `inbox` is taken by the panel. Nothing runs or
+sources these files, and they cannot name a command, a link or a default value.
+
+Three more keys are optional:
+
+| Key | Value | Meaning |
+| --- | --- | --- |
+| `switch` | `yes` | The tool gets a switch with three positions: by default, on, off |
+| `status` | `session` | The tab shows what each session reports for this id |
+| `format` | `1` | The format of the file. The panel does not use a file with another one |
+
+The panel uses at most 50 files of 8 KiB, with 400 characters for a value. A file
+that breaks a rule becomes a notice.
+
+**A switch is a wish that the tool reads.** The panel turns nothing on or off by
+itself. *By default* means that nothing is stored and the tool decides. Only your
+click stores a value, in `settings/addons.json` on the host, for all sessions of
+the directory; they can read it and not change it.
+
+*On* and *off* are for the description as it was shown to you. The page sends its
+SHA-256 (`seen`) with the click. When a session changed the file after your look,
+the panel refuses the click (`description-changed`), stores nothing and shows the
+new text. With the value the panel stores that SHA-256, so the tab can say that
+the description changed after your click. *By default* needs no description.
+
+A stored value stays visible until you set *by
+default*, also when the description changes, no longer asks for a switch or goes
+away: the tool can still read the value. Without a description that asks for a
+switch you can only set *by default*. The panel keeps at most 100 values; the
+oldest without such a description go first.
+
+**A report is what a session says.** It proves nothing and permits nothing: a
+session can write any report itself, also without running the tool. A report has
+one of the states `ok`, `warn`, `fail` and `running`, a time, and a summary of at
+most 200 characters. The panel shows the last report of each session that it
+lists: one that is connected, or one with a card that waits. The report of
+another session is not shown any more.
+
+In one read the panel looks for at most 1000 files, one for each listed session
+and each tool with `status=session`. It takes at most 300 of them, of at most
+4 KiB each, and at most 96 KiB of reports together. Over a bound a notice says
+that there are too many, and the row of a tool says when reports of it were left
+out.
+
+### How a tool reads its switch and reports
+
+The image has a command for this, `panel-addon`. `ID` is the name of the
+description file without `.conf`.
+
+| Command | What it does |
+| --- | --- |
+| `panel-addon switch ID` | Prints `on`, `off` or `unset` (by default) |
+| `panel-addon report ID STATE [SUMMARY]` | Reports for this session, in place of its last report for this id |
+
+| Exit code | `switch` | `report` |
+| --- | --- | --- |
+| 0 | On | Written |
+| 1 | Off | The file could not be written |
+| 2 | Unset: use your own default | Wrong arguments, or a summary that is too long or holds a control character |
+| 3 | Cannot tell: no panel, unreadable settings or wrong arguments | No panel here, or it or the session is too old for reports |
+
+A guard must stay on when `switch` ends with 3, or with any code that is not in
+this table. For a tool that is on by default:
+
+```bash
+status=0
+panel-addon switch selftest >/dev/null 2>&1 || status=$?
+if [ "$status" -eq 1 ]; then
+    exit 0                       # only a clear "off" turns it off
+fi
+panel-addon report selftest running || true
+```
+
+`panel-addon` does not know whether `devenv panel` runs at the moment. It checks
+no description: a report for an id without `status=session` is written and not
+shown. The switch `inbox` belongs to `owner-ask`; when it is unset, it is on.
 
 ### Adding a part to the panel
 
@@ -732,7 +807,10 @@ The panel does not start when an entry breaks a rule or a file is missing.
 **The reader** is `read(context)` and returns `(data, notices)`:
 
 - `context` has `workspace` (the open directory, only during the call), `now`,
-  `switches` and `sessions` (copies of those in the state object).
+  `switches` and `sessions` (copies of those in the state object), `described`
+  (the digests stored with the switches) and `session_file(start, name,
+  most_bytes)`, which gives the bytes of `requests/status/<name>` of a session
+  in `sessions`, or `None`, and nothing else.
 - Sessions write what it reads, so it opens files only through `safe_read`, with
   a limit on everything. It writes nothing and starts no program.
 - `data` is any JSON value, a new one each time: the panel keeps it and sends it
@@ -808,7 +886,7 @@ What holds:
   is void.
 - A session can write the files the panel reads, so the panel follows no link in
   them, waits for no FIFO, and limits every read and listing. A refused card,
-  answer or add-on file becomes a notice without its content.
+  answer, report or add-on file becomes a notice without its content.
 - The server listens on `127.0.0.1` only. Every API call needs the token and an
   exact `Host`, and every write an exact `Origin`. It sends no CORS header and a
   strict content security policy. The panel writes the token to no file; the

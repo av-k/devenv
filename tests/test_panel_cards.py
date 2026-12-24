@@ -16,7 +16,7 @@ EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import cards  # noqa: E402
+from devenv_panel import cards, reports  # noqa: E402
 
 BAD_TIME = "must be a UTC time like"
 BAD_SCRIPT = "script: must be a relative path"
@@ -224,6 +224,17 @@ class CharacterRuleTests(unittest.TestCase):
                 or unicodedata.category(character) in cards.FORBIDDEN_CATEGORIES}
         self.assertEqual(set(cards.FORBIDDEN_IN_TEXT.findall(every)), rule)
         self.assertEqual(set(cards.FORBIDDEN_IN_LINES.findall(every)), rule - {"\n"})
+
+    def test_should_refuse_each_mark_of_direction_and_each_separator_of_lines(self):
+        for character in "\u061c\u200e\u200f\u2028\u2029\u202e\u2066":
+            text = f"a{character}b"
+            with self.subTest(character=ascii(character)):
+                for key in ("title", "question"):
+                    self.assertEqual(cards.validate_card(changed_card("note", **{key: text}))[1],
+                                     [f"{key}: {BAD_CHARACTER}"])
+                self.assertEqual(
+                    reports.validate({"format": 1, "state": "ok", "summary": text,
+                                      "reported": "2026-12-24T12:29:00Z"})[1], [f"summary: {BAD_CHARACTER}"])
 
     def test_should_refuse_a_very_long_title(self):
         _, errors = cards.validate_card(changed_card("note", title="x" * 64000))
