@@ -1,35 +1,44 @@
-/* global PANEL_STRINGS, FORCED_THEMES, SYSTEM_THEME, storedTheme, chooseTheme */
+/* global PANEL_STRINGS, FORCED_THEMES, SYSTEM_THEME, storedTheme, chooseTheme, readStored, writeStored */
 'use strict';
 
 const POLL_INTERVAL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 10000;
+// These two are limits of cards.py.
 const MAX_ANSWER_TEXT_CHARS = 2000;
+const MAX_OPTIONS = 4;
 const TEXT_PREVIEW_CHARS = 30;
 const NARROW_SCREEN = '(max-width: 760px)';
 const TOKEN_HEADER = 'X-Devenv-Panel-Token';
 const TOKEN_STORAGE_KEY = 'devenv-panel-token';
 const FALLBACK_LANGUAGE = 'en';
+const LANGUAGE_STORAGE_KEY = 'devenv-panel-lang';
+const NOTIFY_STORAGE_KEY = 'devenv-panel-notify';
+const NOTIFY_ON = 'on';
+const ICON = '/static/icon.svg';
+const WAITING_ICON = '/static/icon-waiting.svg';
 const ANSWERABLE_KINDS = ['choice', 'confirm', 'text', 'note'];
 const LIST_GROUPS = ['waiting', 'sent', 'later', 'lost'];
-const GROUP_TITLES = { sent: 'groupSent', later: 'groupLater', lost: 'groupLost' };
+const GROUP_TITLES = { waiting: 'groupWaiting', sent: 'groupSent', later: 'groupLater', lost: 'groupLost' };
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'agy' };
 // Control characters and direction marks: the panel refuses an answer text that holds one.
 const FORBIDDEN_TEXT_CHARS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
-
-const pageLanguage = document.documentElement.lang;
-const textLanguage = Object.hasOwn(PANEL_STRINGS, pageLanguage) ? pageLanguage : FALLBACK_LANGUAGE;
-const strings = PANEL_STRINGS[textLanguage];
 
 const view = {
   token: null,
   data: null, // the last object of /api/state
   generation: 0, // grows with every write, so that an older read is dropped
-  isSending: false,
+  sending: null, // {key, card, hadFocus} of the pressed button while its write runs; a switch has no card
+  isOffline: false,
   tab: 'inbox',
   theme: storedTheme(),
+  language: firstLanguage(),
   selected: null, // cardKey of the card in the details pane
   drafts: new Map(), // cardVersion -> {choice, text}
-  status: null, // {card, text, isError}
+  droppedDrafts: new Set(), // cardKey of the cards whose dropped draft the owner has not been told about
+  status: null, // {card, key} with the key of a text, or {card, code} with an error code
+  switchStatus: null, // {key} or {code}, like `status`
+  isNotifyOn: readStored(NOTIFY_STORAGE_KEY) === NOTIFY_ON,
+  isNotifyRefused: false,
   work: null, // workKey of the item in the Conveyor's details pane
   openGroups: new Set() // done groups that show their items
 };
@@ -38,13 +47,28 @@ const renderedSignatures = new Map();
 
 /* Texts */
 
+// The owner's choice on this page, then the language that the server wrote into the page.
+function firstLanguage() {
+  const wanted = [readStored(LANGUAGE_STORAGE_KEY), document.documentElement.lang];
+  return wanted.find((language) => Object.hasOwn(PANEL_STRINGS, language)) || FALLBACK_LANGUAGE;
+}
+
 function t(key, values = {}) {
-  return strings[key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  return fill(PANEL_STRINGS[view.language][key], values);
+}
+
+// One of the tables of the language.
+function table(name) {
+  return PANEL_STRINGS[view.language][name];
+}
+
+function fill(text, values) {
+  return text.replace(/\{(\w+)\}/g, (field, name) => Object.hasOwn(values, name) ? values[name] : field);
 }
 
 // For a word that comes from the server: only an own key of the table counts.
-function lookUp(table, word, fallback = word) {
-  return Object.hasOwn(table, word) ? table[word] : fallback;
+function lookUp(words, word, fallback = word) {
+  return Object.hasOwn(words, word) ? words[word] : fallback;
 }
 
 function duration(seconds) {
@@ -61,7 +85,7 @@ function clockTime(isoTime) {
   if (Number.isNaN(date.getTime())) return String(isoTime);
   const isToday = date.toDateString() === new Date().toDateString();
   const day = isToday ? {} : { day: '2-digit', month: '2-digit' };
-  return new Intl.DateTimeFormat(textLanguage, { ...day, hour: '2-digit', minute: '2-digit' }).format(date);
+  return new Intl.DateTimeFormat(view.language, { ...day, hour: '2-digit', minute: '2-digit' }).format(date);
 }
 
 // "devenv-shop-1a2b3c4d-claude-1" -> "claude-1"
@@ -72,6 +96,11 @@ function shortName(sessionName) {
 
 function agentName(agent) {
   return lookUp(AGENT_NAMES, agent);
+}
+
+// The name on the card comes first: the launcher knows only what it started, and that can be a shell.
+function askerName(entry) {
+  return entry.card.agent || agentName(entry.agent);
 }
 
 /* DOM helpers */
@@ -100,14 +129,18 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-// Rebuilds the children only when what they show has changed, and keeps the focus and the caret.
+// Rebuilds the children only when what they show or the language has changed, and keeps the focus and the caret.
 function renderWhenChanged(container, signature, build) {
-  const next = JSON.stringify(signature);
+  const next = JSON.stringify([view.language, signature]);
   if (renderedSignatures.get(container) === next) return;
   renderedSignatures.set(container, next);
   const focus = rememberFocus(container);
   container.replaceChildren(...build().filter(Boolean));
   restoreFocus(container, focus);
+}
+
+function nodeByFocusKey(container, key) {
+  return [...container.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === key);
 }
 
 function rememberFocus(container) {
@@ -118,10 +151,16 @@ function rememberFocus(container) {
 
 function restoreFocus(container, focus) {
   if (!focus) return;
-  const node = [...container.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focus.key);
+  const node = nodeByFocusKey(container, focus.key);
   if (!node) return;
   node.focus({ preventScroll: true });
   if (node.tagName === 'INPUT') node.setSelectionRange(focus.start, focus.end);
+}
+
+// Brings a node on the page into view and moves the focus there.
+function goTo(node, block = 'start') {
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block });
 }
 
 /* Cards */
@@ -177,20 +216,37 @@ function draftOf(entry) {
 function changeDraft(entry, change) {
   view.drafts.set(cardVersion(entry), { ...draftOf(entry), ...change });
   showDraft(entry);
+  renderCardList();
 }
 
-// A draft ends with its card, or with the text of its card. The owner is told when that was the card on the screen.
+function hasContent(draft) {
+  return Boolean(draft.choice || cleanText(draft.text));
+}
+
+function hasUnsentDraft(entry) {
+  return isAnswerable(entry) && hasContent(draftOf(entry));
+}
+
+// A draft ends when its card is answered, is gone or has another text. The owner is told about the last one.
 function dropStaleDrafts() {
-  const versions = new Set(cards().map(cardVersion));
-  const shown = selectedCard();
   for (const [version, draft] of view.drafts) {
-    if (versions.has(version)) continue;
+    const entry = cards().find((candidate) => version.startsWith(`${cardKey(candidate)}\n`));
+    const isSameCard = Boolean(entry) && cardVersion(entry) === version;
+    if (isSameCard && entry.state !== 'sent') continue;
     view.drafts.delete(version);
-    const isShownCardChanged = shown && version.startsWith(`${cardKey(shown)}\n`);
-    if (isShownCardChanged && (draft.choice || draft.text)) {
-      view.status = { card: cardKey(shown), text: errorText('card-changed'), isError: true };
-    }
+    if (entry && !isSameCard && hasContent(draft)) view.droppedDrafts.add(cardKey(entry));
   }
+  const keys = new Set(cards().map(cardKey));
+  for (const key of view.droppedDrafts) if (!keys.has(key)) view.droppedDrafts.delete(key);
+  tellDroppedDraft();
+}
+
+// Once for each card, and only while the owner can see its details.
+function tellDroppedDraft() {
+  if (view.tab !== 'inbox' || document.visibilityState === 'hidden') return;
+  if (!view.droppedDrafts.delete(view.selected)) return;
+  view.status = { card: view.selected, code: 'draft-dropped' };
+  renderStatus();
 }
 
 function cleanText(text) {
@@ -215,6 +271,7 @@ function renderInbox() {
   if (view.selected === null && listedCards().length) view.selected = cardKey(listedCards()[0]);
   byId('switch-off').hidden = view.data.switches.inbox !== false;
   renderNextAction();
+  renderSessionNotices();
   renderCardList();
   renderDetails();
   renderStatus();
@@ -228,10 +285,24 @@ function renderNextAction() {
   renderWhenChanged(byId('next-action'), [first && cardKey(first), first && first.card.title, note], () => {
     if (!first) return [el('span', '', t('nothingNext'))];
     return [
-      button('next-button', 'next', () => selectCard(cardKey(first)), first.card.title),
+      button('next-button', 'next', () => openCard(cardKey(first)), first.card.title),
       el('span', 'note', note)
     ];
   });
+}
+
+function renderSessionNotices() {
+  const count = view.data.notices.filter((notice) => notice.source === 'session').length;
+  const line = byId('session-notices');
+  line.hidden = !count;
+  renderWhenChanged(line, count, () => [
+    t('sessionNotices', { n: count }), ' ', button('link', 'show-notices', openNotices, t('showNotices'))
+  ]);
+}
+
+function openNotices() {
+  showTab('addons');
+  goTo(byId('notices-title'));
 }
 
 function urgencyWord(entry) {
@@ -244,16 +315,24 @@ function stateMarks(entry) {
   if (entry.state === 'sent') marks.push(t('markSent'));
   if (entry.state === 'not-connected') marks.push(t('markLost'));
   if (entry.later) marks.push(t('markLater'));
+  if (hasUnsentDraft(entry)) marks.push(t('markDraft'));
   return marks;
 }
 
+function timeWord(entry) {
+  if (entry.state === 'sent') return t('sentAt', { time: clockTime(entry.answer.answered) });
+  return t('waits', { time: duration(entry.waiting_seconds) });
+}
+
+function whoAsks(entry) {
+  return `${askerName(entry)}, ${shortName(entry.session)}`;
+}
+
 function rowTexts(entry) {
-  const who = `${agentName(entry.agent)}, ${shortName(entry.session)}`;
-  const waits = t('waits', { time: duration(entry.waiting_seconds) });
   return {
     key: cardKey(entry),
     title: entry.card.title,
-    origin: [entry.card.ticket, who, waits].filter(Boolean).join(' · '),
+    origin: [entry.card.ticket, whoAsks(entry), timeWord(entry)].filter(Boolean).join(' · '),
     urgency: urgencyWord(entry),
     isBlocking: entry.card.blocking,
     marks: stateMarks(entry).join(' · '),
@@ -265,20 +344,20 @@ function renderCardList() {
   const groups = LIST_GROUPS.map((group) => ({ group, rows: cardsOfGroup(group).map(rowTexts) }));
   renderWhenChanged(byId('card-list'), groups, () => {
     const filled = groups.filter(({ rows }) => rows.length);
-    if (!filled.length) return [el('p', 'note', t('emptyList'))];
+    if (!filled.length) return [el('p', 'note', t('emptyList'), ' ', helpLink('help-list'))];
     return filled.flatMap(({ group, rows }) => [
-      GROUP_TITLES[group] ? el('h2', 'section', t(GROUP_TITLES[group])) : null,
+      el('h2', 'section', t(GROUP_TITLES[group])),
       ...rows.map(cardRow)
     ]);
   });
 }
 
 function cardRow(texts) {
-  const row = button('row', `row:${texts.key}`, () => selectCard(texts.key),
+  const row = button('row', `row:${texts.key}`, () => openCard(texts.key),
     el('strong', '', texts.title),
     el('span', 'note', texts.origin),
     el('span', 'row-marks',
-      el('span', texts.isBlocking ? 'mark-blocking' : 'note', texts.urgency),
+      urgencyMark(texts.isBlocking, texts.urgency),
       texts.marks ? el('span', 'note', ` · ${texts.marks}`) : null));
   row.setAttribute('aria-current', String(texts.isSelected));
   return row;
@@ -287,8 +366,24 @@ function cardRow(texts) {
 function selectCard(key) {
   if (key !== view.selected) view.status = null;
   view.selected = key;
+  tellDroppedDraft();
   render();
-  if (window.matchMedia(NARROW_SCREEN).matches) byId('card-details').scrollIntoView({ block: 'nearest' });
+}
+
+// On a narrow screen the details stand below the whole list.
+function openCard(key) {
+  selectCard(key);
+  if (window.matchMedia(NARROW_SCREEN).matches) byId('back-to-list').scrollIntoView({ block: 'start' });
+}
+
+function selectedRow() {
+  return byId('card-list').querySelector('.row[aria-current="true"]');
+}
+
+function backToList() {
+  const row = selectedRow();
+  if (row) goTo(row, 'center');
+  else byId('card-list').scrollIntoView({ block: 'start' });
 }
 
 function moveSelection(step) {
@@ -297,9 +392,7 @@ function moveSelection(step) {
   const index = list.findIndex((entry) => cardKey(entry) === view.selected);
   const next = index < 0 ? list[0] : list[Math.min(Math.max(index + step, 0), list.length - 1)];
   selectCard(cardKey(next));
-  const row = byId('card-list').querySelector('.row[aria-current="true"]');
-  row.focus({ preventScroll: true });
-  row.scrollIntoView({ block: 'nearest' });
+  goTo(selectedRow(), 'nearest');
 }
 
 /* Inbox: details of one card */
@@ -313,25 +406,29 @@ function renderDetails() {
     : { gone: view.selected, hasCards: cards().length > 0 };
   renderWhenChanged(box, signature, () => entry ? detailParts(entry) : [emptyDetails()]);
   if (!entry) return;
-  setText(box.querySelector('.card-origin'), originLine(entry));
+  setText(box.querySelector('.origin-text'), originText(entry));
   showDraft(entry);
 }
 
 function emptyDetails() {
-  return el('p', 'note', t(cards().length ? 'cardGone' : 'noCards'));
+  if (cards().length) return el('p', 'note', t('cardGone'));
+  return el('p', 'note', t('noCards'), ' ', helpLink('help-details'));
 }
 
-function originLine(entry) {
-  const asks = t('asks', { agent: agentName(entry.agent), session: shortName(entry.session) });
-  const waits = t('waits', { time: duration(entry.waiting_seconds) });
-  return [entry.card.ticket, asks, entry.role, waits, urgencyWord(entry)].filter(Boolean).join(' · ');
+function originText(entry) {
+  const asks = t('asks', { agent: askerName(entry), session: shortName(entry.session) });
+  return [entry.card.ticket, asks, entry.role, timeWord(entry)].filter(Boolean).join(' · ');
+}
+
+function urgencyMark(isBlocking, word) {
+  return el('span', isBlocking ? 'mark-blocking' : 'note', word);
 }
 
 function detailParts(entry) {
   const { card } = entry;
   return [
     el('h2', '', card.title),
-    el('p', 'note card-origin'),
+    el('p', 'note', el('span', 'origin-text'), ' · ', urgencyMark(card.blocking, urgencyWord(entry))),
     el('p', 'question', card.question),
     ...stateNotices(entry),
     card.options ? optionList(entry) : null,
@@ -341,8 +438,14 @@ function detailParts(entry) {
     card.details ? fact('details', el('code', '', card.details)) : null,
     showsWakeNote(entry) ? el('p', 'note', t('nextMessage')) : null,
     actions(entry),
+    isAnswerable(entry) ? el('p', 'note', keysLine(entry.card)) : null,
     el('p', 'card-id', t('cardId', { id: entry.id }))
   ];
+}
+
+function keysLine(card) {
+  if (card.options) return t('keysOptions', { n: card.options.length });
+  return t(card.kind === 'note' ? 'keysNote' : 'keysText');
 }
 
 function fact(label, value) {
@@ -396,17 +499,19 @@ function toggleChoice(entry, number) {
 }
 
 function hostRun(entry) {
-  if (entry.host_command === null) {
-    const reason = view.data.host_run_configured ? 'noCommand' : 'noTemplate';
-    return el('div', 'host-run', el('pre', '', entry.card.script), el('p', '', t(reason)));
-  }
-  const copy = button('copy', 'copy', () => copyCommand(entry.host_command, copy), t('copy'));
-  return el('div', 'host-run copy-row', el('pre', '', entry.host_command), copy);
+  if (entry.host_command !== null) return el('div', 'host-run', copyRow(entry.host_command));
+  const reason = view.data.host_run_configured ? 'noCommand' : 'noTemplate';
+  return el('div', 'host-run', copyRow(entry.card.script), el('p', '', t(reason)));
 }
 
-async function copyCommand(command, copyButton) {
+function copyRow(text) {
+  const copy = button('copy', 'copy', () => copyText(text, copy), t('copy'));
+  return el('div', 'copy-row', el('pre', '', text), copy);
+}
+
+async function copyText(text, copyButton) {
   try {
-    await navigator.clipboard.writeText(command);
+    await navigator.clipboard.writeText(text);
     copyButton.textContent = t('copied');
   } catch {
     copyButton.textContent = t('copyFailed');
@@ -433,7 +538,8 @@ function answerControls(entry) {
   field.setAttribute('aria-label', t('ownAnswer'));
   field.dataset.focusKey = 'field';
   field.addEventListener('input', () => changeDraft(entry, { text: field.value }));
-  return [field, button('primary send', 'send', () => sendAnswer(entry))];
+  const send = button('primary send', 'send', () => sendAnswer(entry));
+  return [field, send, entry.card.options ? el('span', 'note send-hint', t('chooseFirst')) : null];
 }
 
 // Marks the chosen option and names on the button what it will send.
@@ -449,7 +555,9 @@ function showDraft(entry) {
   if (!send) return;
   const what = describeDraft(entry);
   setText(send, what ? t('sendNamed', { what }) : t('send'));
-  send.disabled = !what;
+  send.disabled = !what || send === sendingButton();
+  const hint = box.querySelector('.send-hint');
+  if (hint) hint.hidden = Boolean(what);
 }
 
 function describeDraft(entry) {
@@ -465,10 +573,16 @@ function preview(text) {
 }
 
 function renderStatus() {
-  const node = byId('card-status');
-  const status = view.status && view.status.card === view.selected ? view.status : null;
-  setText(node, status ? status.text : '');
-  node.classList.toggle('bad', Boolean(status && status.isError));
+  showStatus(byId('card-status'), view.status && view.status.card === view.selected ? view.status : null);
+}
+
+function showStatus(node, status) {
+  setText(node, status ? statusText(status) : '');
+  node.classList.toggle('bad', Boolean(status && status.code));
+}
+
+function statusText({ key, code }) {
+  return code ? lookUp(table('errors'), code, t('failed', { code })) : t(key);
 }
 
 /* Inbox: sessions and recent cards */
@@ -492,7 +606,7 @@ function renderRecent() {
   setText(byId('recent-title'), t('recent', { n: recent.length }));
   renderWhenChanged(byId('recent-list'), recent, () => recent.map((note) => el('li', 'recent',
     el('div', '', `${clockTime(note.closed)} · ${agentName(note.agent)}, ${shortName(note.session)}`),
-    el('div', 'note', lookUp(strings.closing, note.reason)),
+    el('div', 'note', lookUp(table('closing'), note.reason)),
     el('code', '', note.id))));
 }
 
@@ -503,15 +617,15 @@ function workKey(stationId, item) {
 }
 
 function stationName(id) {
-  return lookUp(strings.stations, id);
+  return lookUp(table('stations'), id);
 }
 
 function stateWord(state) {
-  return lookUp(strings.states, state);
+  return lookUp(table('states'), state);
 }
 
 function waitingWord(waiting) {
-  return waiting ? lookUp(strings.waiting, waiting, t('waitingOther', { who: waiting })) : '';
+  return waiting ? lookUp(table('waiting'), waiting, t('waitingOther', { who: waiting })) : '';
 }
 
 function itemsOfStation(station) {
@@ -525,6 +639,7 @@ function renderConveyor() {
     hidden: board.tickets_without_state,
     time: clockTime(board.read_at)
   }));
+  byId('why-hidden').hidden = !board.tickets_without_state;
   byId('left-out').hidden = !board.left_out;
   setText(byId('left-out'), board.left_out ? t('leftOut', { n: board.left_out }) : '');
   const signature = [board.stations, view.work, [...view.openGroups]];
@@ -537,7 +652,7 @@ function stationColumn(station) {
     ? station.groups.flatMap((group) => doneGroup(station.id, group))
     : station.items.map((item) => workCard(station.id, item));
   return el('section', 'column',
-    el('h2', 'section', stationName(station.id)),
+    el('h2', 'section', stationName(station.id), ' ', el('span', 'badge', String(itemsOfStation(station).length))),
     ...(parts.length ? parts : [el('p', 'note', t('stationEmpty'))]));
 }
 
@@ -607,18 +722,19 @@ function workParts({ stationId, item }) {
 
 // A text of a workspace description: the page's language, then English, then the id.
 function addonText(texts, id) {
-  return lookUp(texts, pageLanguage, lookUp(texts, FALLBACK_LANGUAGE, id));
+  return lookUp(texts, view.language, lookUp(texts, FALLBACK_LANGUAGE, id));
 }
 
 function renderAddons() {
   const addons = [...view.data.addons].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   renderWhenChanged(byId('addon-rows'), addons, () => addons.map(addonRow));
+  showStatus(byId('switch-status'), view.switchStatus);
   renderNotices();
 }
 
 function addonRow(addon) {
   const isBuiltIn = addon.source === 'panel';
-  const ownTexts = lookUp(strings.builtIn, addon.id, { title: addon.id, what: addon.id });
+  const ownTexts = lookUp(table('builtIn'), addon.id, { title: addon.id, what: addon.id });
   const title = isBuiltIn ? ownTexts.title : addonText(addon.title, addon.id);
   const what = isBuiltIn ? ownTexts.what : addonText(addon.what, addon.id);
   const configured = isBuiltIn ? addonSwitch(addon, title) : addonText(addon.configured, addon.id);
@@ -635,19 +751,22 @@ function addonRow(addon) {
 // The label shows on a narrow screen, where the table has no header row.
 function labelledCell(label, content) {
   const cell = el('td', '', content);
-  cell.dataset.label = t(label);
+  cell.dataset.columnLabel = t(label);
   return cell;
 }
 
 function addonSwitch(addon, title) {
   if (!addon.switch) return '';
   const { id, on } = addon.switch;
-  const control = button('switch', `switch:${id}`, () => flipSwitch(id, !on),
-    el('span', 'switch-track'),
-    el('span', '', t(on ? 'on' : 'off')));
-  control.setAttribute('role', 'switch');
-  control.setAttribute('aria-checked', String(on));
+  const control = switchButton(`switch:${id}`, on, () => flipSwitch(id, !on), t(on ? 'on' : 'off'));
   control.setAttribute('aria-label', title);
+  return control;
+}
+
+function switchButton(focusKey, isOn, onClick, label) {
+  const control = button('switch', focusKey, onClick, el('span', 'switch-track'), el('span', '', label));
+  control.setAttribute('role', 'switch');
+  control.setAttribute('aria-checked', String(isOn));
   return control;
 }
 
@@ -659,25 +778,146 @@ function renderNotices() {
   });
 }
 
+// "<session name>.<time>.<8 hex digits>" -> the session name, short as in the inbox
+function sessionOfStart(start) {
+  return shortName(start.split('.').slice(0, -2).join('.'));
+}
+
 function noticeRow(notice) {
   return el('li', 'notice',
-    el('div', '', el('strong', '', lookUp(strings.sources, notice.source)), ' · ', el('code', '', notice.file)),
+    el('div', '', el('strong', '', noticeSource(notice)), ' · ', el('code', '', notice.file)),
     notice.start ? el('div', 'note', t('startFolder'), ' ', el('code', '', notice.start)) : null,
-    el('div', '', lookUp(strings.problems, notice.problem)),
+    el('div', '', lookUp(table('problems'), notice.problem)),
     notice.errors.length ? el('ul', 'note', ...notice.errors.map((error) => el('li', '', error))) : null);
+}
+
+function noticeSource({ source, start }) {
+  const word = lookUp(table('sources'), source);
+  return start ? `${word} · ${sessionOfStart(start)}` : word;
+}
+
+/* Help */
+
+function renderHelp() {
+  const notify = { isOn: isNotifying(), problem: notifyProblem() };
+  renderWhenChanged(byId('panel-help'), notify, () => table('help').map(helpSection));
+}
+
+function helpSection({ id, title, parts }) {
+  const heading = el('h2', '', helpText(title));
+  heading.id = `help-${id}`;
+  heading.tabIndex = -1;
+  return el('section', 'box', heading, ...parts.map(helpPart));
+}
+
+function helpPart(part) {
+  if (part.control === 'notify') return notifyControl();
+  if (Array.isArray(part)) return el('ul', '', ...part.map((point) => el('li', '', ...helpNodes(point))));
+  return el('p', '', ...helpNodes(part));
+}
+
+function helpText(text) {
+  return fill(text, { ...PANEL_STRINGS[view.language], maxOptions: MAX_OPTIONS });
+}
+
+// `...` is code and [[...]] is a key of the keyboard.
+function helpNodes(text) {
+  return helpText(text).split(/(`[^`]+`|\[\[[^\]]+\]\])/).map((piece) => {
+    if (piece.startsWith('`')) return el('code', '', piece.slice(1, -1));
+    if (piece.startsWith('[[')) return el('kbd', '', piece.slice(2, -2));
+    return piece;
+  });
+}
+
+function helpLink(focusKey) {
+  return button('link', focusKey, () => openHelp(), t('openHelp'));
+}
+
+// At a section, or at the start with the focus on the tab.
+function openHelp(sectionId) {
+  showTab('help');
+  if (sectionId) goTo(byId(`help-${sectionId}`));
+  else goTo(byId('tab-help'), 'nearest');
+}
+
+/* Notifications of the browser */
+
+function isNotifying() {
+  return view.isNotifyOn && 'Notification' in window && Notification.permission === 'granted';
+}
+
+function notifyProblem() {
+  if (!('Notification' in window)) return 'notifyMissing';
+  return Notification.permission === 'denied' || view.isNotifyRefused ? 'notifyRefused' : '';
+}
+
+function notifyControl() {
+  const problem = notifyProblem();
+  return el('div', 'notify',
+    switchButton('notify', isNotifying(), flipNotify, t('notify')),
+    el('p', 'note', t('notifyWhat')),
+    problem ? el('p', 'bad', t(problem)) : null);
+}
+
+async function flipNotify() {
+  const isOn = !isNotifying() && await askToNotify();
+  view.isNotifyOn = isOn;
+  writeStored(NOTIFY_STORAGE_KEY, isOn ? NOTIFY_ON : null);
+  renderHelp();
+}
+
+async function askToNotify() {
+  if (!('Notification' in window)) return false;
+  const isAllowed = await Notification.requestPermission() === 'granted';
+  view.isNotifyRefused = !isAllowed;
+  return isAllowed;
+}
+
+function notifyAboutNewCards(knownKeys) {
+  if (!isNotifying() || document.visibilityState !== 'hidden') return;
+  cardsOfGroup('waiting')
+    .filter((entry) => !knownKeys.has(cardKey(entry)))
+    .forEach(notifyAbout);
+}
+
+function notifyAbout(entry) {
+  const key = cardKey(entry);
+  const body = `${whoAsks(entry)} · ${urgencyWord(entry)}`;
+  try {
+    // With the tag, two open pages of one panel show one notification.
+    const notification = new Notification(entry.card.title, { body, tag: key });
+    notification.addEventListener('click', () => {
+      window.focus();
+      notification.close();
+      // Selected first: the card that was open before must not count as seen when the tab shows.
+      selectCard(key);
+      showTab('inbox');
+      openCard(key);
+    });
+  } catch {
+    // Some browsers have the name and refuse to make one. The page must go on reading the state.
+  }
 }
 
 /* Header and tabs */
 
 function renderHeader() {
   const { workspace, board, notices } = view.data;
-  const waiting = cardsOfGroup('waiting').length;
   const owner = board.stations.find((station) => station.id === 'owner');
   setText(byId('workspace-name'), workspace.name);
   setText(byId('workspace-path'), t('workspacePath', { path: workspace.path }));
-  setText(byId('count-inbox'), String(waiting));
+  setText(byId('count-inbox'), String(cardsOfGroup('waiting').length));
   setText(byId('count-conveyor'), t('countOwner', { n: owner ? owner.items.length : 0 }));
   setText(byId('count-addons'), t('countNotices', { n: notices.length }));
+}
+
+// The title and the icon of the browser tab say how many cards wait.
+function showWaitingSignal() {
+  const waiting = view.token ? cardsOfGroup('waiting').length : 0;
+  const title = waiting ? `(${waiting}) ${t('title')}` : t('title');
+  if (document.title !== title) document.title = title;
+  const icon = waiting ? WAITING_ICON : ICON;
+  if (byId('page-icon').getAttribute('href') !== icon) byId('page-icon').setAttribute('href', icon);
 }
 
 function tabButtons() {
@@ -690,8 +930,16 @@ function showTab(name) {
     const isSelected = tab.dataset.tab === name;
     tab.setAttribute('aria-selected', String(isSelected));
     tab.tabIndex = isSelected ? 0 : -1;
-    byId(`panel-${tab.dataset.tab}`).hidden = !isSelected;
   }
+  showPanel();
+  tellDroppedDraft();
+}
+
+// Only the help has something to show before the first state.
+function showPanel() {
+  const isLoading = !view.data && view.tab !== 'help';
+  byId('loading').hidden = !isLoading;
+  for (const { dataset } of tabButtons()) byId(`panel-${dataset.tab}`).hidden = isLoading || dataset.tab !== view.tab;
 }
 
 function handleTabKeys(event) {
@@ -719,10 +967,35 @@ function handleThemeClick(event) {
   showThemeChoice();
 }
 
-/* Keys of the Inbox */
+function showLanguageChoice() {
+  for (const choice of byId('languages').querySelectorAll('button')) {
+    choice.setAttribute('aria-pressed', String(choice.dataset.language === view.language));
+  }
+}
+
+function handleLanguageClick(event) {
+  const { language } = event.target.dataset;
+  if (!Object.hasOwn(PANEL_STRINGS, language)) return;
+  view.language = language;
+  writeStored(LANGUAGE_STORAGE_KEY, language);
+  fillPageTexts();
+  showLanguageChoice();
+  render();
+}
+
+/* Keys */
+
+function handleKeys(event) {
+  if (!view.token || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === '?' && event.target.tagName !== 'INPUT') {
+    event.preventDefault();
+    openHelp();
+  } else if (view.tab === 'inbox' && view.data) {
+    handleInboxKeys(event);
+  }
+}
 
 function handleInboxKeys(event) {
-  if (view.tab !== 'inbox' || !view.data || event.ctrlKey || event.altKey || event.metaKey) return;
   const entry = selectedCard();
   if (event.target.tagName === 'INPUT') {
     if (event.key === 'Enter' && !event.isComposing) sendOnce(event, entry);
@@ -733,7 +1006,7 @@ function handleInboxKeys(event) {
     moveSelection(event.key === 'ArrowDown' ? 1 : -1);
   } else if (event.key === 'Enter' && enterSends(event.target)) {
     sendOnce(event, entry);
-  } else if (entry && isAnswerable(entry) && /^[1-4]$/.test(event.key)) {
+  } else if (entry && isAnswerable(entry) && /^[1-9]$/.test(event.key)) {
     const number = Number(event.key);
     if (entry.card.options && number <= entry.card.options.length) toggleChoice(entry, number);
   }
@@ -754,11 +1027,10 @@ function sendOnce(event, entry) {
 
 function takeToken() {
   const fromAddress = new URLSearchParams(window.location.hash.slice(1)).get('t');
-  if (fromAddress) {
-    window.history.replaceState(null, '', window.location.pathname);
-    sessionStorage.setItem(TOKEN_STORAGE_KEY, fromAddress);
-  }
-  return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  if (!fromAddress) return readStored(TOKEN_STORAGE_KEY, 'sessionStorage');
+  window.history.replaceState(null, '', window.location.pathname);
+  writeStored(TOKEN_STORAGE_KEY, fromAddress, 'sessionStorage');
+  return fromAddress;
 }
 
 // The fetch mode stays the default. The page is served with "Referrer-Policy: no-referrer", and with that policy
@@ -783,12 +1055,17 @@ async function poll() {
   isPolling = false;
   if (!view.token) return;
   const isOutdated = generation !== view.generation;
-  if (data && !isOutdated) {
-    view.data = data;
-    dropStaleDrafts();
-    render();
-  }
+  if (data && !isOutdated) takeState(data);
   pollTimer = setTimeout(poll, isOutdated ? 0 : POLL_INTERVAL_MS);
+}
+
+function takeState(data) {
+  const isFirst = view.data === null;
+  const knownKeys = new Set(cards().map(cardKey));
+  view.data = data;
+  dropStaleDrafts();
+  render();
+  if (!isFirst) notifyAboutNewCards(knownKeys);
 }
 
 async function fetchState() {
@@ -802,12 +1079,17 @@ async function fetchState() {
     }
     if (!response.ok) throw new Error(`status ${response.status}`);
     const data = await response.json();
-    setText(byId('offline'), '');
+    showOffline(false);
     return data;
   } catch {
-    setText(byId('offline'), t('offline'));
+    showOffline(true);
     return null;
   }
+}
+
+function showOffline(isOffline) {
+  view.isOffline = isOffline;
+  setText(byId('offline'), isOffline ? t('offline') : '');
 }
 
 // Returns '' when the write is done, else the error code.
@@ -826,74 +1108,103 @@ async function post(path, body) {
   }
 }
 
-// One write at a time; the state is read again after it.
-async function write(path, body, onDone) {
-  if (view.isSending) return;
-  view.isSending = true;
+// One write at a time; the state is read again after it. `focusKey` names the pressed button, and `onDone` gets
+// {key} with `doneKey`, or {code} with an error code. `card` is the cardKey of a write that belongs to a card.
+async function write({ focusKey, card = null }, path, body, doneKey, onDone) {
+  startSending(focusKey, card);
   const code = await post(path, body);
-  view.isSending = false;
+  endSending();
   view.generation += 1;
   if (code === 'forbidden') {
     showTokenLine();
     return;
   }
-  onDone(code);
+  onDone(code ? { code } : { key: doneKey });
+  render();
   poll();
 }
 
-function errorText(code) {
-  return lookUp(strings.errors, code, t('failed', { code }));
+function startSending(focusKey, card) {
+  view.sending = { key: focusKey, card, hadFocus: false };
+  view.sending.hadFocus = document.activeElement === sendingButton();
 }
 
-function writeForCard(entry, path, body, doneText) {
-  if (view.isSending) return;
+// The pressed button of the running write. A render can put a new node in its place, so it is found by its key. The
+// buttons of all cards have the same keys: when another card is open, the pressed button is not on the page.
+function sendingButton() {
+  if (!view.sending) return null;
+  const { key, card } = view.sending;
+  return card === null || card === view.selected ? nodeByFocusKey(document, key) : null;
+}
+
+function showSending() {
+  const pressed = sendingButton();
+  if (!pressed) return;
+  pressed.disabled = true;
+  pressed.setAttribute('aria-busy', 'true');
+}
+
+// A button loses the focus when it is disabled: it gets it back, unless the owner has moved on.
+function endSending() {
+  const pressed = sendingButton();
+  const { hadFocus } = view.sending;
+  view.sending = null;
+  if (!pressed) return;
+  pressed.disabled = false;
+  pressed.removeAttribute('aria-busy');
+  if (hadFocus && document.activeElement === document.body) pressed.focus({ preventScroll: true });
+}
+
+function writeForCard(entry, focusKey, path, body, doneKey) {
+  if (view.sending) return;
   const card = cardKey(entry);
   view.status = null;
-  renderStatus();
-  write(path, body, (code) => {
-    view.status = { card, text: code ? errorText(code) : doneText, isError: Boolean(code) };
-    renderStatus();
+  write({ focusKey, card }, path, body, doneKey, (result) => {
+    if (view.selected === card) view.status = { card, ...result };
   });
+  render();
 }
 
 function sendAnswer(entry) {
   const content = answerContent(entry);
   if (!content) return;
   const body = { start: entry.start, card: entry.id, card_sha256: entry.sha256, ...content };
-  writeForCard(entry, '/api/answer', body, t('sent'));
+  writeForCard(entry, entry.card.kind === 'note' ? 'seen' : 'send', '/api/answer', body, 'sent');
 }
 
 function putOff(entry) {
-  writeForCard(entry, '/api/later', { start: entry.start, card: entry.id, later: !entry.later }, t('saved'));
+  writeForCard(entry, 'later', '/api/later', { start: entry.start, card: entry.id, later: !entry.later }, 'saved');
 }
 
 function flipSwitch(id, on) {
-  if (view.isSending) return;
-  const node = byId('switch-status');
-  setText(node, '');
-  write('/api/switch', { id, on }, (code) => {
-    setText(node, code ? errorText(code) : t('saved'));
-    node.classList.toggle('bad', Boolean(code));
-  });
+  if (view.sending) return;
+  view.switchStatus = null;
+  write({ focusKey: `switch:${id}` }, '/api/switch', { id, on }, 'saved', (result) => { view.switchStatus = result; });
+  render();
 }
 
 /* Start */
 
 function render() {
+  showWaitingSignal();
+  showPanel();
+  renderHelp();
   if (!view.data) return;
   renderHeader();
   renderInbox();
   renderConveyor();
   renderAddons();
+  showSending();
 }
 
 function showTokenLine() {
   view.token = null;
   clearTimeout(pollTimer);
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  writeStored(TOKEN_STORAGE_KEY, null, 'sessionStorage');
   byId('app').hidden = true;
   byId('no-token').hidden = false;
-  setText(byId('offline'), '');
+  showOffline(false);
+  showWaitingSignal();
 }
 
 function connect() {
@@ -908,21 +1219,31 @@ function connect() {
   poll();
 }
 
+// The texts that stand in index.html.
 function fillPageTexts() {
-  document.documentElement.lang = textLanguage;
-  document.title = t('title');
+  document.documentElement.lang = view.language;
   for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
   for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
+  for (const node of document.querySelectorAll('[data-language]')) {
+    node.textContent = PANEL_STRINGS[node.dataset.language].languageName;
+  }
+  showOffline(view.isOffline);
 }
 
 function start() {
   fillPageTexts();
   showTab(view.tab);
   showThemeChoice();
+  showLanguageChoice();
+  render();
   for (const tab of tabButtons()) tab.addEventListener('click', () => showTab(tab.dataset.tab));
   byId('tabs').addEventListener('keydown', handleTabKeys);
   byId('themes').addEventListener('click', handleThemeClick);
-  document.addEventListener('keydown', handleInboxKeys);
+  byId('languages').addEventListener('click', handleLanguageClick);
+  byId('back-to-list').addEventListener('click', backToList);
+  byId('why-hidden').addEventListener('click', () => openHelp('conveyor'));
+  document.addEventListener('keydown', handleKeys);
+  document.addEventListener('visibilitychange', tellDroppedDraft);
   // A new address from the terminal in the same tab changes the fragment only: no reload happens.
   window.addEventListener('hashchange', connect);
   connect();

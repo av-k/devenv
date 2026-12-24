@@ -51,6 +51,7 @@
         "id": "q-20261224T120512Z-3fa9c1d2",
         "created": "2026-12-24T12:05:12Z",
         "kind": "choice",
+        "agent": "Claude Code",
         "title": "How to keep the old click prices",
         "question": "Old campaigns have no fixed click price.\nWhat do we do at the next billing run?",
         "options": [

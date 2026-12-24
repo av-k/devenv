@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPOSITORY / "panel"))
 
 from devenv_panel import cards, server, state  # noqa: E402
 from panel_demo_state import PANEL, SLUG, FakeState  # noqa: E402
+import panel_page_stub  # noqa: E402
 
 EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
 CARD_ID = "q-20261224T120512Z-3fa9c1d2"
@@ -248,6 +249,14 @@ class AnswersTest(ServerTestCase):
     def test_should_not_name_its_software(self):
         headers = self.request("GET", "/")[1]
         self.assertEqual((headers["Server"], headers["Date"]), (None, None))
+
+    def test_should_send_the_icon_of_a_waiting_question(self):
+        (self.server.static_folder / "icon-waiting.svg").write_text("<svg/>")
+        status, headers, body = self.request("GET", "/static/icon-waiting.svg")
+        self.assertEqual((status, headers["Content-Type"], body), (200, "image/svg+xml", b"<svg/>"))
+
+    def test_should_serve_the_same_page_files_in_the_stand_in(self):
+        self.assertEqual(panel_page_stub.STATIC_FILES, server.STATIC_FILES)
 
     def test_should_have_every_file_of_the_page_in_its_folder(self):
         missing = [name for name, _ in server.STATIC_FILES.values() if not (server.STATIC_FOLDER / name).is_file()]
@@ -546,6 +555,36 @@ class ProgramTest(unittest.TestCase):
     def test_should_refuse_a_port_that_is_taken(self):
         with socket.create_server(("127.0.0.1", 0)) as taken:
             self.assert_refused("cannot listen on port", port=taken.getsockname()[1])
+
+    def capabilities_file(self):
+        return self.state / SLUG / "settings" / "capabilities.json"
+
+    def test_should_say_which_later_card_keys_it_takes(self):
+        self.start()
+        self.assertEqual(json.loads(self.capabilities_file().read_bytes()), {"format": 1, "card_keys": ["agent"]})
+        self.assertEqual(stat.S_IMODE(self.capabilities_file().stat().st_mode), 0o600)
+
+    def test_should_take_back_what_it_said_when_it_ends(self):
+        process, _, _ = self.start()
+        self.assertTrue(self.capabilities_file().is_file())
+        log = self.stop(process)
+        self.assertEqual((self.capabilities_file().exists(), log, process.returncode), (False, "", 0))
+
+    def test_should_say_nothing_when_the_port_is_taken(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            self.assert_refused("cannot listen on port", port=taken.getsockname()[1])
+        self.assertFalse(self.capabilities_file().exists())
+
+    def test_should_start_with_one_line_when_it_cannot_write_what_it_takes(self):
+        folder = self.state / SLUG
+        folder.mkdir(parents=True, mode=0o700)
+        self.state.chmod(0o700)
+        folder.chmod(0o700)
+        (folder / "settings").touch()
+        process, _, _ = self.start()
+        lines = self.stop(process).splitlines()
+        self.assertEqual((len(lines), process.returncode), (1, 0), lines)
+        self.assertIn("devenv panel: cannot write settings/capabilities.json", lines[0])
 
     def test_should_make_the_missing_state_folders_with_mode_0700(self):
         self.start()

@@ -57,6 +57,9 @@ MAX_BOARD_BYTES = 512 * 1024
 
 STATION_IDS = ("plan", "review", "checks", "owner", "pr-ci", "done")
 
+# Control and format characters (direction marks among them), half surrogates, private use and line separators.
+HIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+
 HOST_RUN_FIELD = re.compile(r"\{(script|workspace)\}")
 TEMPORARY_HEX_BYTES = 8
 TEMPORARY_ENDING = re.compile(rf"[0-9a-f]{{{2 * TEMPORARY_HEX_BYTES}}}\.tmp")
@@ -122,6 +125,19 @@ class Panel:
         self._read_addons = read_addons
         self._now = now
         self._reported = set()
+
+    def announce(self):
+        """Tells owner-ask in the sessions which of the later card keys this panel takes."""
+        capabilities = {"format": cards.FORMAT_VERSION, "card_keys": list(cards.LATER_CARD_KEYS)}
+        with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
+            _write_replacing(settings, "capabilities.json", capabilities)
+
+    def withdraw(self):
+        """Takes back what `announce` said, as far as it can."""
+        # A panel that is killed leaves the file behind: that is accepted.
+        with contextlib.suppress(OSError, safe_read.Refused), self._opened() as folder, \
+                _opened(safe_read.open_subfolder(folder, "settings")) as settings:
+            os.unlink("capabilities.json", dir_fd=settings)
 
     def read_state(self):
         """The object of GET /api/state, before the size bound of `encode_state`."""
@@ -770,5 +786,5 @@ def _fits(value, pattern):
 
 
 def _is_hidden(character):
-    """Control characters, direction marks, half surrogates and line separators."""
-    return unicodedata.category(character)[0] == "C" or unicodedata.category(character) in ("Zl", "Zp")
+    """Not the unassigned code points: an older Python does not know the newest characters."""
+    return unicodedata.category(character) in HIDDEN_CATEGORIES

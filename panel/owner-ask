@@ -39,6 +39,11 @@ PANEL_DIR = Path("/run/devenv/panel")
 SWITCH = "inbox"
 UNREADABLE_SETTINGS = "the settings of the owner panel cannot be read"
 SET_BY_OWNER_ASK = ("format", "id", "created")
+# The name the user gives to the agent of a card that has no `agent`.
+ASKED_BY_VARIABLE = "DEVENV_ASKED_BY"
+# (variable, name): a tool sets its variable for the commands it runs; seen with Codex CLI 0.180.0 and
+# Claude Code 2.1.358. The first that is set wins: a Codex that Claude Code started has the variables of both.
+TOOL_MARKERS = (("CODEX_THREAD_ID", "Codex"), ("CLAUDECODE", "Claude Code"))
 DEFAULT_TIMEOUT_SECONDS = 3600
 DEFAULT_POLL_SECONDS = 1.0
 # For the tests only.
@@ -68,6 +73,7 @@ class Panel:
         self.done = root / "requests" / "done"
         self.answers = root / "answers"
         self.settings = root / "settings" / "addons.json"
+        self.capabilities = root / "settings" / "capabilities.json"
 
     def missing_mounts_reason(self):
         if all((self.root / name).is_dir() for name in ("requests", "answers", "settings")):
@@ -92,6 +98,20 @@ class Panel:
         if switches.get(SWITCH, True) is not True:
             return f"the switch {SWITCH} of the owner panel is off"
         return None
+
+    def later_card_keys(self):
+        """The keys of cards.LATER_CARD_KEYS that the panel takes. None of them when it does not say: an older panel."""
+        try:
+            raw = read_bytes(self.capabilities)
+        except OSError:
+            return ()
+        if raw is None:
+            return ()
+        data, errors = cards.parse_json_object(raw)
+        if errors or type(data.get("format")) is not int or data["format"] != cards.FORMAT_VERSION:
+            return ()
+        named = data.get("card_keys")
+        return tuple(key for key in cards.LATER_CARD_KEYS if key in named) if isinstance(named, list) else ()
 
     def card_path(self, card_id):
         return self.cards / f"{card_id}.json"
@@ -220,7 +240,7 @@ def submit(panel, options):
         return EXIT_BAD_CARD
     fields, errors = cards.parse_json_object(raw)
     if not errors:
-        card, errors = new_card(fields)
+        card, errors = new_card(fields, panel.later_card_keys())
     if errors:
         warn("the card was not written:\n" + "\n".join(f"  {error}" for error in errors))
         return EXIT_BAD_CARD
@@ -231,15 +251,37 @@ def submit(panel, options):
     return EXIT_OK
 
 
-def new_card(fields):
-    """The card that `fields` make, with the keys that only owner-ask sets."""
+def new_card(fields, accepted_keys):
+    """The card that `fields` make, with the keys that only owner-ask sets.
+
+    `accepted_keys` are those of cards.LATER_CARD_KEYS that the panel takes: it would refuse a card with another.
+    """
     errors = [f"{key}: owner-ask sets this key, leave it out" for key in SET_BY_OWNER_ASK if key in fields]
     created = now()
     data = {"format": cards.FORMAT_VERSION, "id": cards.new_card_id(created, secrets.token_hex(4)),
             "created": cards.utc_time(created)}
     data.update((key, value) for key, value in fields.items() if key not in SET_BY_OWNER_ASK)
+    for key in cards.LATER_CARD_KEYS:
+        if key in data and key not in accepted_keys:
+            del data[key]
+            warn(f"the panel here does not take the key {key}: the card goes without it")
+    if "agent" in accepted_keys and "agent" not in data:
+        agent = asking_agent()
+        if agent:
+            data["agent"] = agent
     card, card_errors = cards.validate_card(data)
     return card, errors + card_errors
+
+
+def asking_agent():
+    """Who runs this command, as far as the environment tells, or None."""
+    given = os.environ.get(ASKED_BY_VARIABLE)
+    if given:
+        agent, errors = cards.check_agent(given)
+        if not errors:
+            return agent
+        warn(f"{ASKED_BY_VARIABLE} was left out: {errors[0]}")
+    return next((agent for variable, agent in TOOL_MARKERS if os.environ.get(variable)), None)
 
 
 def ways_to_the_answer(card):

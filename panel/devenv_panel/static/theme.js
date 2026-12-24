@@ -5,13 +5,28 @@ const THEME_STORAGE_KEY = 'devenv-panel-theme';
 const FORCED_THEMES = ['light', 'dark'];
 const SYSTEM_THEME = 'system';
 
-function storedTheme() {
+// A browser can block its storage: a choice then holds until the next reload.
+function readStored(key, storageName = 'localStorage') {
   try {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    return FORCED_THEMES.includes(stored) ? stored : SYSTEM_THEME;
+    return window[storageName].getItem(key);
   } catch {
-    return SYSTEM_THEME; // the browser blocks the storage
+    return null;
   }
+}
+
+// null removes the value.
+function writeStored(key, value, storageName = 'localStorage') {
+  try {
+    if (value === null) window[storageName].removeItem(key);
+    else window[storageName].setItem(key, value);
+  } catch {
+    // Nothing to do: see readStored.
+  }
+}
+
+function storedTheme() {
+  const stored = readStored(THEME_STORAGE_KEY);
+  return FORCED_THEMES.includes(stored) ? stored : SYSTEM_THEME;
 }
 
 function showTheme(theme) {
@@ -21,12 +36,7 @@ function showTheme(theme) {
 
 function chooseTheme(theme) {
   showTheme(theme);
-  try {
-    if (FORCED_THEMES.includes(theme)) localStorage.setItem(THEME_STORAGE_KEY, theme);
-    else localStorage.removeItem(THEME_STORAGE_KEY);
-  } catch {
-    // The choice then holds until the next reload.
-  }
+  writeStored(THEME_STORAGE_KEY, FORCED_THEMES.includes(theme) ? theme : null);
 }
 
 showTheme(storedTheme());

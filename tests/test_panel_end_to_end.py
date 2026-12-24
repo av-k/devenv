@@ -31,10 +31,10 @@ class EndToEndTest(unittest.TestCase):
         self.addCleanup(self.state.close)
         self.claude = self.state.start_session("claude")
         self.codex = self.state.start_session("codex")
-        panel = state.Panel(str(self.state.folder), str(self.state.workspace),
-                            read_board=lambda folder, now: {}, read_addons=lambda folder, switches: ([], []))
+        self.panel = state.Panel(str(self.state.folder), str(self.state.workspace),
+                                 read_board=lambda folder, now: {}, read_addons=lambda folder, switches: ([], []))
         self.token = server.new_token()
-        self.server = server.PanelServer(panel, self.token, 0)
+        self.server = server.PanelServer(self.panel, self.token, 0)
         self.addCleanup(self.server.server_close)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
@@ -64,6 +64,15 @@ class EndToEndTest(unittest.TestCase):
         first, second = self.claude.submit(**CHOICE_CARD), self.codex.submit(**HTML_CARD)
         self.assertEqual({card_id: entry["start"] for card_id, entry in self.cards().items()},
                          {first: self.claude.start, second: self.codex.start})
+
+    def test_should_show_the_agent_of_a_card_when_the_panel_takes_it(self):
+        self.panel.announce()
+        markers = ("DEVENV_ASKED_BY", "CODEX_THREAD_ID", "CLAUDECODE")
+        environment = {name: value for name, value in os.environ.items() if name not in markers}
+        sent = subprocess.run(self.claude.owner_ask_command("submit"), input=json.dumps(CHOICE_CARD),
+                              env={**environment, "CLAUDECODE": "1"}, stdout=subprocess.PIPE, text=True,
+                              encoding="utf-8", check=True, timeout=TIMEOUT_SECONDS)
+        self.assertEqual(self.cards()[sent.stdout.split("\n", 1)[0]]["card"]["agent"], "Claude Code")
 
     def test_should_give_the_answer_to_a_session_that_waits(self):
         card = self.claude.submit(**CHOICE_CARD)

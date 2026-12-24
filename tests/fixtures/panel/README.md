@@ -16,6 +16,7 @@ breaks one rule. `invalid-answer-<kind>-<rule>.json` answers `card-<kind>.json`.
 - `card-stop.json`: a hard stop; takes no answer
 - `card-note.json`: takes only "seen"
 - `card-choice-html-title.json`: HTML in the title, the question and an option: a page must show it as text
+- `card-choice-agent.json`: a card that names its `agent`
 
 ## Answers
 
@@ -74,6 +75,10 @@ breaks one rule. `invalid-answer-<kind>-<rule>.json` answers `card-<kind>.json`.
 - `invalid-card-why-now-too-long.json`: over 200 characters
 - `invalid-card-ticket-too-long.json`: over 80 characters
 - `invalid-card-details-too-long.json`: over 300 characters
+- `invalid-card-agent-too-long.json`: over 40 characters
+- `invalid-card-agent-number.json`: a number in place of a text
+- `invalid-card-agent-empty.json`: an empty text
+- `invalid-card-agent-direction-mark.json`: U+202E
 
 ## Invalid cards: options and `recommended`
 

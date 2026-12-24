@@ -42,6 +42,7 @@ STATIC_FILES = {
     "/static/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/static/icon-waiting.svg": ("icon-waiting.svg", "image/svg+xml"),
 }
 API_PREFIX = "/api/"
 API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST"}

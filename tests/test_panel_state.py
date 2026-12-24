@@ -160,6 +160,10 @@ class RefusedFilesTest(StateTestCase):
             pass
         self.assert_one_notice("cards/\ufffd.json", "bad-name")
 
+    def test_should_hide_what_cannot_be_shown_and_keep_a_character_it_does_not_know(self):
+        # A control character, a direction mark, a private use character, an unassigned code point.
+        self.assertEqual(state.shown_name("a\x1b\u202e\ue000\u0378"), "a\ufffd\ufffd\ufffd\u0378")
+
     def test_should_cut_the_errors_of_one_file(self):
         self.path.write_text(json.dumps({**example("card-choice"), **{f"k{number}": 1 for number in range(500)}}))
         self.assertEqual(len(self.read()["notices"][0]["errors"]), state.MAX_NOTICE_ERRORS + 1)
@@ -311,6 +315,10 @@ class CardsTest(StateTestCase):
     def test_should_not_count_below_zero_for_a_card_from_the_future(self):
         self.put_card(created="2030-01-01T00:00:00Z")
         self.assertEqual(self.only_card()["waiting_seconds"], 0)
+
+    def test_should_give_the_agent_that_the_card_names(self):
+        self.put_card("card-choice-agent")
+        self.assertEqual(self.only_card()["card"]["agent"], "Codex")
 
     def test_should_give_no_host_command_without_a_template(self):
         self.put_card("card-host-run")

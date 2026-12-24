@@ -48,6 +48,8 @@ def main(arguments):
     except KeyboardInterrupt:
         print()
     finally:
+        # With the port still held: a panel that takes it next writes the file after this.
+        server.panel.withdraw()
         server.server_close()
     return EXIT_OK
 
@@ -153,14 +155,21 @@ def make_private_folder(path):
 
 
 def listen(state, folder, workspace, options):
-    from devenv_panel import addons, board, server
+    from devenv_panel import addons, board, safe_read, server
 
     panel = state.Panel(folder, workspace, read_board=board.read_board, read_addons=addons.read_addons,
                         lang=options.lang, host_run=options.host_run)
     try:
-        return server.PanelServer(panel, server.new_token(), options.port)
+        made = server.PanelServer(panel, server.new_token(), options.port)
     except OSError as error:
         raise CannotStart(f"cannot listen on port {options.port}: {error.strerror}") from None
+    # Only with the port: when an older panel holds it, the file must not speak for this one.
+    try:
+        panel.announce()
+    except (OSError, safe_read.Refused) as error:
+        print(f"devenv panel: cannot write settings/capabilities.json, so new cards may name no agent: {error}",
+              file=sys.stderr)
+    return made
 
 
 if __name__ == "__main__":

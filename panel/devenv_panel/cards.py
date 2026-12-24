@@ -39,6 +39,7 @@ MAX_SCRIPT_CHARS = 300
 MAX_UNDO_CHARS = 300
 MAX_WHY_NOW_CHARS = 200
 MAX_TICKET_CHARS = 80
+MAX_AGENT_CHARS = 40
 MAX_DETAILS_CHARS = 300
 MAX_ANSWER_TEXT_CHARS = 2000
 
@@ -57,9 +58,12 @@ CLOSING_REASONS = ("taken", "answered-in-chat", "withdrawn")
 
 REQUIRED_CARD_KEYS = ("format", "id", "created", "kind", "title", "question", "blocking", "wake")
 OPTIONAL_TEXT_LIMITS = {"undo": MAX_UNDO_CHARS, "why_now": MAX_WHY_NOW_CHARS, "ticket": MAX_TICKET_CHARS,
-                        "details": MAX_DETAILS_CHARS}
+                        "details": MAX_DETAILS_CHARS, "agent": MAX_AGENT_CHARS}
 CARD_KEYS = (*REQUIRED_CARD_KEYS, "options", "recommended", "script", *OPTIONAL_TEXT_LIMITS)
 OPTION_KEYS = ("label", "leads_to")
+# The card keys that the first version of the panel refuses. A panel says in settings/capabilities.json which of
+# them it takes, and owner-ask puts only those on a card.
+LATER_CARD_KEYS = ("agent",)
 
 REQUIRED_ANSWER_KEYS = ("format", "card", "card_sha256", "answered")
 # The keys that hold what the owner said, for each kind that takes an answer.
@@ -157,6 +161,12 @@ def validate_closing_note(data):
     fields.check("closed", _is_time, "must be a UTC time like 2026-12-24T12:09:40Z")
     fields.check("reason", lambda value: value in CLOSING_REASONS, f"must be one of: {', '.join(CLOSING_REASONS)}")
     return fields.result()
+
+
+def check_agent(value):
+    """Returns (the stripped name, []) for a text that fits the `agent` of a card, or (None, errors)."""
+    fields = _Fields({"agent": value}, ("agent",), ())
+    return fields.text("agent", MAX_AGENT_CHARS), fields.errors
 
 
 def card_digest(file_bytes):

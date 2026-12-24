@@ -464,16 +464,23 @@ port. A second panel cannot use a port that is taken.
 
 ### What you see
 
-The page has three tabs: **Inbox** (the cards), **Conveyor** (the state of the
-tickets) and **Add-ons** (tool descriptions, one switch, and *notices* about
-files the panel could not use). Blocking cards come first, and within them the
-oldest. A list at the side shows the sessions, with their `--role`.
+The page has four tabs: **Questions** (the cards), **Conveyor** (the state of the
+tickets), **Add-ons** (tool descriptions, one switch, and *notices* about
+files the panel could not use) and **Help**. Blocking cards come first, and
+within them the oldest. A list at the side shows the sessions, with their
+`--role`.
 
-Answering takes two steps, so one wrong click sends nothing. First choose an
+**Help** explains the page itself: how to answer, the marks in the list, the
+keys, the Conveyor, the notices and the settings. The key `?` opens it from
+everywhere but a text field.
+
+Answering a question takes two steps, so one wrong click sends nothing. First choose an
 option or type your own answer. Then press the send button, which names what it
 will send. The keys ↑, ↓, `1`–`4` and Enter do the same. An answer cannot be
-changed on the page. **Later** moves a card to its own group, and you can take
-it back; a `stop` card has no such button. The session is not told.
+changed on the page. What you chose or typed and did not send is a *draft*: the
+card is marked, and the draft is gone when you reload the page or when the
+session rewrites the card. **Later** moves a card to its own group, and you can
+take it back; a `stop` card has no such button. The session is not told.
 
 | Kind | What you do on the page |
 | --- | --- |
@@ -481,7 +488,7 @@ it back; a `stop` card has no such button. The session is not told.
 | `confirm` | The same, with exactly 2 options |
 | `text` | Write a text |
 | `note` | Press **Seen** |
-| `host-run` | Run a script on the host. The page shows the script, or a command to copy (see `DEVENV_PANEL_HOST_RUN`). No answer is sent |
+| `host-run` | Run a script on the host. The page shows a command to copy (see `DEVENV_PANEL_HOST_RUN`), or only the path of the script. No answer is sent |
 | `stop` | Answer in the terminal of the session. No answer is sent |
 
 On the page a card can be in one of these states:
@@ -490,8 +497,8 @@ On the page a card can be in one of these states:
 | --- | --- |
 | open | Waits for you |
 | sent | You answered and the session has not taken the answer yet. After that the card moves to the recent cards |
-| changed | The session rewrote the card after your answer, so the answer does not count. Answer in the terminal |
-| connection lost | The session is gone, so nothing can be sent to it |
+| changed | The session rewrote the card after your answer, or the stored answer can no longer be read. The answer does not count. Answer in the terminal |
+| connection lost | The panel does not see a running session, so nothing can be sent to it |
 
 If the panel itself stops answering, the page says so and keeps the last state
 it got.
@@ -500,8 +507,18 @@ The switch **Questions on the panel** on the Add-ons tab is on by default. When
 it is off, `owner-ask` refuses new cards and agents have to ask in the terminal.
 You can still answer the cards that are open.
 
-`--lang ru` shows the page in Russian; English is the default, and the only
-other language. The theme buttons choose system, light or dark.
+You also see from another browser tab that a question waits: the title of the
+page starts with the number of waiting cards, for example `(2) devenv panel`,
+and its icon gets a dot. Desktop notifications are off by default. The switch
+**Notify me about new questions** in the help, under "Start and settings", turns
+them on and asks the browser for its permission. You then get one for each
+card that comes to wait for you after the page was loaded, but only while the
+page is open and not in view.
+
+The page is in English or in Russian. `--lang ru` starts it in Russian; English
+is the default. The buttons **English** and **Русский** at the top change the
+language at once, and the browser keeps that choice for this address, over
+`--lang`. The theme buttons choose system, light or dark.
 
 ### How a session asks
 
@@ -521,8 +538,19 @@ are required. `wake` is `waiter` or `next-message`; with `next-message` the page
 tells you that the session sees the answer only at your next message to it.
 `choice` and `confirm` need `options`, each with a `label` and `leads_to` (what
 happens then). `host-run` needs `script`, a relative path to a `.sh` file.
-`recommended` (an option number), `undo`, `why_now`, `ticket` and `details` are
-optional. Leave out `format`, `id` and `created`: `owner-ask` sets them.
+`recommended` (an option number), `undo`, `why_now`, `ticket`, `details` and
+`agent` are optional. Leave out `format`, `id` and `created`: `owner-ask` sets
+them.
+
+`agent` is the name of the tool that asks, at most 40 characters; `owner-ask`
+sets it from `DEVENV_ASKED_BY`, or from the tool it runs in when it knows it
+(Codex, Claude Code). At its start the panel writes
+`settings/capabilities.json`, and `owner-ask` puts `agent` on a card only when
+that file names it: with an older panel, cards go without it, and the page
+shows the agent that the launcher started. The panel removes the file when
+you stop it with Ctrl-C; a panel that is killed leaves it. Before you go back
+to an older version of the panel, delete that file: an older panel refuses a
+card with a key it does not know.
 
 ```bash
 owner-ask submit <<'EOF'
@@ -582,7 +610,7 @@ from your shell.
 | --- | --- |
 | `DEVENV_PANEL` | `off` starts a session without the panel |
 | `DEVENV_PANEL_STATE` | The state folder. Default: `${XDG_STATE_HOME:-$HOME/.local/state}/devenv-panel` |
-| `DEVENV_PANEL_LANG` | The language of the page, like `--lang` |
+| `DEVENV_PANEL_LANG` | The language of the page, like `--lang`. A language chosen on the page wins |
 | `DEVENV_PANEL_HOST_RUN` | The command shown on a `host-run` card |
 
 A state folder path must not contain `..`.
@@ -604,6 +632,7 @@ or backquotes).
 <state folder>/
   shop-1a2b3c4d/                 one per directory: its name and a checksum
     settings/addons.json         the switch
+    settings/capabilities.json   card keys this panel takes
     owner/later.json             the cards you put off
     sessions/<start>/            one per session start
       session                    name, agent, role and more
@@ -711,7 +740,8 @@ What does not hold, or is not there:
 - `owner-ask` does not know whether `devenv panel` is running. A card sent
   without it waits until you start the panel.
 - A session that never calls `owner-ask` asks in its terminal as before.
-- There is no notification outside the page.
+- Without an open page nothing tells you that a question waits: the number in the
+  title, the icon and the notifications all come from the page.
 - Old start folders pile up. The panel reads the newest 1000.
 
 ### Tests

@@ -20,6 +20,8 @@ CARD_ID = "q-20261224T120512Z-3fa9c1d2"
 OTHER_ID = "q-20261224T120600Z-00000002"
 POLL_SECONDS = "0.05"
 PROCESS_TIMEOUT_SECONDS = 30
+# What owner-ask reads to name the agent. The tests can run inside a tool that sets them.
+AGENT_VARIABLES = ("DEVENV_ASKED_BY", "CODEX_THREAD_ID", "CLAUDECODE")
 
 USE_OF_AN_ANSWER = (
     "This is the owner's choice among the options of this card. Use it inside the task you already have.\n"
@@ -43,7 +45,8 @@ class PanelTestCase(unittest.TestCase):
         self.settings = self.panel / "settings"
         for path in (self.cards, self.done, self.answers, self.settings):
             path.mkdir(parents=True)
-        self.environment = {**os.environ, "OWNER_ASK_POLL_SECONDS": POLL_SECONDS}
+        self.environment = {name: value for name, value in os.environ.items() if name not in AGENT_VARIABLES}
+        self.environment["OWNER_ASK_POLL_SECONDS"] = POLL_SECONDS
 
     def command(self, *arguments, panel=None):
         return [sys.executable, "-I", str(OWNER_ASK), *arguments, "--panel-dir", str(panel or self.panel)]
@@ -62,6 +65,10 @@ class PanelTestCase(unittest.TestCase):
         if process.poll() is None:
             process.kill()
         process.communicate()
+
+    def announce(self, content='{"format": 1, "card_keys": ["agent"]}'):
+        """The file in which the panel says which later card keys it takes."""
+        (self.settings / "capabilities.json").write_text(content)
 
     def switch_inbox(self, on):
         (self.settings / "addons.json").write_text(json.dumps({"format": 1, "switches": {"inbox": on}}))
@@ -215,6 +222,97 @@ class SubmitTests(PanelTestCase):
         self.done.rmdir()
         self.submitted_id()
         self.assertEqual((self.cards.is_dir(), self.done.is_dir()), (True, True))
+
+
+class SubmittedCardTestCase(PanelTestCase):
+    def submitted(self, environment, **changes):
+        """(the written card, stderr)"""
+        self.environment.update(environment)
+        done = self.ask("submit", stdin=self.fields(**changes))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        card_id = done.stdout.splitlines()[0]
+        return json.loads((self.cards / f"{card_id}.json").read_bytes()), done.stderr
+
+    def agent_of(self, environment, **changes):
+        return self.submitted(environment, **changes)[0].get("agent")
+
+
+class AgentNameTests(SubmittedCardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.announce()
+
+    def test_should_take_the_name_that_the_user_gives(self):
+        environment = {"DEVENV_ASKED_BY": "reviewer", "CODEX_THREAD_ID": "t-1", "CLAUDECODE": "1"}
+        self.assertEqual(self.agent_of(environment), "reviewer")
+
+    def test_should_name_codex_by_its_marker(self):
+        self.assertEqual(self.agent_of({"CODEX_THREAD_ID": "t-1"}), "Codex")
+
+    def test_should_name_claude_code_by_its_marker(self):
+        self.assertEqual(self.agent_of({"CLAUDECODE": "1"}), "Claude Code")
+
+    def test_should_name_codex_when_claude_code_started_it(self):
+        self.assertEqual(self.agent_of({"CODEX_THREAD_ID": "t-1", "CLAUDECODE": "1"}), "Codex")
+
+    def test_should_set_no_agent_without_a_name_or_a_marker(self):
+        card, errors = self.submitted({})
+        self.assertEqual(("agent" in card, errors), (False, ""))
+
+    def test_should_take_an_empty_variable_as_not_set(self):
+        card, errors = self.submitted({"DEVENV_ASKED_BY": "", "CODEX_THREAD_ID": "", "CLAUDECODE": ""})
+        self.assertEqual(("agent" in card, errors), (False, ""))
+
+    def test_should_leave_out_a_bad_name_with_one_line_and_go_on_to_the_marker(self):
+        card, errors = self.submitted({"DEVENV_ASKED_BY": "s3cret" * 10, "CLAUDECODE": "1"})
+        self.assertEqual((card["agent"], errors),
+                         ("Claude Code", "owner-ask: DEVENV_ASKED_BY was left out: agent: must be 1 to 40 characters\n"))
+
+    def test_should_submit_a_card_without_agent_when_the_only_name_is_bad(self):
+        card, errors = self.submitted({"DEVENV_ASKED_BY": "two\nlines"})
+        self.assertEqual(("agent" in card, len(errors.splitlines())), (False, 1))
+
+    def test_should_keep_the_agent_that_the_card_has(self):
+        self.assertEqual(self.agent_of({"DEVENV_ASKED_BY": "reviewer", "CLAUDECODE": "1"}, agent="agy"), "agy")
+
+
+class OlderPanelTests(SubmittedCardTestCase):
+    """A panel that does not say that it takes the key `agent` would refuse a card with it."""
+
+    DROPPED = "owner-ask: the panel here does not take the key agent: the card goes without it\n"
+
+    def assert_no_agent(self):
+        card, errors = self.submitted({"CLAUDECODE": "1"})
+        self.assertEqual(("agent" in card, errors), (False, ""))
+
+    def test_should_set_no_agent_without_the_file(self):
+        self.assert_no_agent()
+
+    def test_should_drop_a_given_agent_with_one_line(self):
+        card, errors = self.submitted({}, agent="agy")
+        self.assertEqual(("agent" in card, errors), (False, self.DROPPED))
+
+    def test_should_set_no_agent_with_a_broken_file(self):
+        self.announce('{"format": 1, "card_keys": ["agent"]')
+        self.assert_no_agent()
+
+    def test_should_set_no_agent_with_an_unknown_format(self):
+        for given in ("2", "true", '"1"'):
+            with self.subTest(format=given):
+                self.announce(f'{{"format": {given}, "card_keys": ["agent"]}}')
+                self.assert_no_agent()
+
+    def test_should_set_no_agent_when_the_file_does_not_name_it(self):
+        for content in ('{"format": 1}', '{"format": 1, "card_keys": "agent"}', '{"format": 1, "card_keys": []}',
+                        '{"format": 1, "card_keys": {"agent": 1}}', '["agent"]'):
+            with self.subTest(content=content):
+                self.announce(content)
+                self.assert_no_agent()
+
+    def test_should_set_no_agent_when_the_file_cannot_be_opened(self):
+        # A folder in its place: reading it fails for every user, also for root.
+        (self.settings / "capabilities.json").mkdir()
+        self.assert_no_agent()
 
 
 class WaitTests(PanelTestCase):

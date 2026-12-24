@@ -58,6 +58,10 @@ INVALID_CARDS = {
     "why-now-too-long": "why_now: must be 1 to 200",
     "ticket-too-long": "ticket: must be 1 to 80",
     "details-too-long": "details: must be 1 to 300",
+    "agent-too-long": "agent: must be 1 to 40",
+    "agent-number": "agent: must be a text",
+    "agent-empty": "agent: must be 1 to 40",
+    "agent-direction-mark": "agent: " + BAD_CHARACTER,
     "choice-without-options": "options: a choice card needs a list of 2 to 4",
     "choice-one-option": "options: a choice card needs a list of 2 to 4",
     "choice-five-options": "options: a choice card needs a list of 2 to 4",
@@ -166,6 +170,13 @@ class ValidFileTests(unittest.TestCase):
         for kind in cards.KINDS:
             with self.subTest(kind):
                 self.assertEqual(checked_card(example(f"card-{kind}"))[1], [])
+
+    def test_should_accept_a_card_that_names_its_agent(self):
+        self.assertEqual(valid_card("choice-agent")["agent"], "Codex")
+
+    def test_should_accept_an_agent_name_of_the_greatest_length(self):
+        name = "x" * cards.MAX_AGENT_CHARS
+        self.assertEqual(cards.check_agent(f" {name} "), (name, []))
 
     def test_should_accept_html_as_a_plain_title(self):
         self.assertEqual(valid_card("choice-html-title")["title"], "<img src=x onerror=alert(1)>")

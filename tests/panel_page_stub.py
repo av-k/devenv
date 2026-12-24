@@ -3,7 +3,7 @@
 
     python3 tests/panel_page_stub.py [--port N] [--lang ru] [--error CODE] [--left-out N]
 
-It serves the five page files with the headers of the real server, answers GET /api/state with
+It serves the page's files with the headers of the real server, answers GET /api/state with
 tests/fixtures/panel/state-example.json and applies the three writes in memory. With --error the next write gets
 that error code of the API. --left-out says that the board left N items out. Every write is printed with its body.
 """
@@ -28,6 +28,7 @@ STATIC_FILES = {
     "/static/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/static/icon-waiting.svg": ("icon-waiting.svg", "image/svg+xml"),
 }
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
