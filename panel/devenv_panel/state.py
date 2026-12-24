@@ -13,10 +13,11 @@ import os
 import re
 import secrets
 import shlex
-import sys
 import unicodedata
 
 from devenv_panel import cards, safe_read
+from devenv_panel.output import MAX_NOTICES_PER_SOURCE, at_most, notice, to_json
+from devenv_panel.units import UNITS, UnitReader
 
 SWITCH = "inbox"
 
@@ -42,20 +43,16 @@ MAX_SESSION_VALUE_CHARS = 300
 MAX_ANSWER_NAMES = 1000
 
 MAX_NOTICES = 50
-# One session, or the workspace, must not push out the notices of the others.
-MAX_NOTICES_PER_SOURCE = 10
-MAX_NOTICE_ERRORS = 10
 MAX_SHOWN_NAME_CHARS = 120
 
 # So that later.json stays below the size that parse_json_object takes.
 MAX_LATER_CARDS = 300
 
-MAX_STATE_BYTES = 2 * 1024 * 1024
-# The board reader stays below this by itself. If that ever fails, the board goes and not the cards: a session can
-# write the tickets.
-MAX_BOARD_BYTES = 512 * 1024
+STATE_FORMAT = 2
 
-STATION_IDS = ("plan", "review", "checks", "owner", "pr-ci", "done")
+# `units.MOST_UNITS_BYTES` keeps the units well below this: a session can write what they read, and the cards need
+# their room.
+MAX_STATE_BYTES = 2 * 1024 * 1024
 
 # Control and format characters (direction marks among them), half surrogates, private use and line separators.
 HIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
@@ -111,20 +108,18 @@ def _has_quoted_or_escaped_field(template):
 
 
 class Panel:
-    """One workspace's part of the state folder.
+    """One workspace's part of the state folder, and the units that read the workspace itself.
 
-    `read_board(workspace_folder_fd, now)` and `read_addons(workspace_folder_fd, switches)` read the workspace.
+    One call at a time, but for `with_units`: the units keep order among themselves.
     """
 
-    def __init__(self, folder, workspace, *, read_board, read_addons, lang="en", host_run=None, now=utc_now):
+    def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, now=utc_now):
         self.lang = lang
         self._folder = folder
         self._workspace = workspace
         self._host_run = host_run
-        self._read_board = read_board
-        self._read_addons = read_addons
+        self._units = UnitReader(units, workspace, now=now)
         self._now = now
-        self._reported = set()
 
     def announce(self):
         """Tells owner-ask in the sessions which of the later card keys this panel takes."""
@@ -141,19 +136,21 @@ class Panel:
 
     def read_state(self):
         """The object of GET /api/state, before the size bound of `encode_state`."""
+        return self.with_units(self.read_core())
+
+    def read_core(self):
+        """The state object without the units and their notices."""
         now = self._now()
         notices = []
         with self._opened() as folder:
             switches = _read_switches(folder)
             later = set(_read_later(folder))
             starts = self._read_starts(folder, notices)
-        board, addons, workspace_notices = self._read_workspace(now, switches)
         shown = _shown_starts(starts, notices)
         for start in shown:
             notices += start.notices.entries()
-        notices += workspace_notices
         return {
-            "format": 1,
+            "format": STATE_FORMAT,
             "now": cards.utc_time(now),
             "lang": self.lang,
             "workspace": {"path": self._workspace, "name": os.path.basename(self._workspace)},
@@ -162,10 +159,13 @@ class Panel:
             "sessions": [start.session_entry() for start in shown],
             "cards": self._card_entries(shown, later, now),
             "recent": _newest_recent(shown),
-            "notices": _at_most(notices, MAX_NOTICES, _notice("session", "", "notices", "too-many")),
-            "board": board,
-            "addons": addons,
+            "notices": _at_most_notices(notices),
         }
+
+    def with_units(self, core):
+        """The state object. It can take long: a unit that is due is read here."""
+        units, notices = self._units.read(core["switches"], core["sessions"])
+        return {**core, "notices": _at_most_notices([*core["notices"], *notices]), "units": units}
 
     def answer(self, request):
         """Writes the owner's answer to one card, once. Raises RequestRefused."""
@@ -185,6 +185,7 @@ class Panel:
             with _opened(safe_read.open_subfolder(start, "answers")) as answers:
                 _repair_answer(answers, card["id"])
                 _write_once(answers, f"{card['id']}.json", answer)
+        self._units.make_due()
 
     def set_later(self, request):
         """Puts a card off, or takes the mark back. Raises RequestRefused."""
@@ -199,6 +200,7 @@ class Panel:
             if content["later"]:
                 entries.append(marked)
             _write_later(folder, entries[-MAX_LATER_CARDS:])
+        self._units.make_due()
 
     def set_switch(self, request):
         """Raises RequestRefused."""
@@ -208,6 +210,7 @@ class Panel:
             raise RequestRefused("no-such-switch")
         with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
             _write_replacing(settings, "addons.json", {"format": 1, "switches": {SWITCH: request["on"]}})
+        self._units.make_due()
 
     def _opened(self):
         return _opened(safe_read.open_folder(self._folder))
@@ -221,7 +224,7 @@ class Panel:
             names, more = safe_read.list_names(sessions, MAX_START_NAMES)
             names = sorted(filter(START_PATTERN.fullmatch, names), key=_start_time)
             if more or len(names) > MAX_STARTS_READ:
-                notices.append(_notice("session", "", "sessions", "too-many"))
+                notices.append(notice("session", "", "sessions", "too-many"))
             starts = (_read_start(sessions, name, notices) for name in names[-MAX_STARTS_READ:])
             return [start for start in starts if start]
 
@@ -269,42 +272,10 @@ class Panel:
             raise RequestRefused("bad-request")
         return checked
 
-    def _read_workspace(self, now, switches):
-        """(board, add-ons, notices). Trouble in the workspace must not take the cards off the page."""
-        notices = []
-        board, addons = _empty_board(cards.utc_time(now)), []
-        try:
-            workspace = safe_read.open_folder(self._workspace)
-        except (OSError, safe_read.Refused):
-            return board, addons, [_notice("workspace", "", ".", "unreadable")]
-        with _opened(workspace):
-            try:
-                board = self._read_board(workspace, now)
-            except Exception as error:
-                self._report_once(f"the board cannot be read: {where_it_failed(error)}")
-                notices.append(_notice("workspace", "", "docs", "unreadable"))
-            try:
-                addons, addon_notices = self._read_addons(workspace, switches)
-                notices += addon_notices
-            except Exception as error:
-                self._report_once(f"the add-ons cannot be read: {where_it_failed(error)}")
-                notices.append(_notice("workspace", "", ".agents/addons", "unreadable"))
-        more = _notice("workspace", "", ".agents/addons", "too-many")
-        return board, addons, _at_most(notices, MAX_NOTICES_PER_SOURCE, more)
 
-    def _report_once(self, message):
-        """The page asks every two seconds."""
-        if message not in self._reported:
-            self._reported.add(message)
-            print(f"devenv panel: {message}", file=sys.stderr, flush=True)
-
-
-def encode_state(state, most_bytes=MAX_STATE_BYTES, most_board_bytes=MAX_BOARD_BYTES):
+def encode_state(state, most_bytes=MAX_STATE_BYTES):
     """The state as JSON of at most `most_bytes`. Cards that do not fit are left out from the end, with a notice. If
-    that is not enough, the board, the recent cards and the workspace's add-ons go, and last the sessions."""
-    if len(to_json(state["board"])) > most_board_bytes:
-        cut = _notice("workspace", "", "docs", "cut")
-        state = {**state, "board": _empty_board(state["now"]), "notices": _with_cut(state["notices"], cut)}
+    that is not enough, the recent cards and the data of the units go, and last the sessions."""
     encoded = to_json(state)
     if len(encoded) <= most_bytes:
         return encoded
@@ -320,7 +291,7 @@ def encode_state(state, most_bytes=MAX_STATE_BYTES, most_board_bytes=MAX_BOARD_B
 def _with_fitting(state, key, most_bytes):
     """With as many entries of state[key], from the first one, as fit, and a notice that the rest is cut."""
     entries = state[key]
-    cut = _notice("session", "", key, "cut")
+    cut = notice("session", "", key, "cut")
     state = {**state, key: [], "notices": _with_cut(state["notices"], cut)}
     left = most_bytes - len(to_json(state))
     kept = []
@@ -333,25 +304,10 @@ def _with_fitting(state, key, most_bytes):
 
 
 def _without_extras(state):
-    """Without the recent cards, the board and the workspace's add-ons."""
-    addons = [entry for entry in state["addons"] if entry["source"] == "panel"]
-    cut = _notice("workspace", "", ".", "cut")
-    return {**state, "recent": [], "board": _empty_board(state["now"]), "addons": addons,
-            "notices": _with_cut(state["notices"], cut)}
-
-
-def to_json(value):
-    """In ASCII: a name on the disk can hold bytes that are not UTF-8, and Python keeps them as half surrogates,
-    which only the escapes of JSON can carry."""
-    return json.dumps(value, allow_nan=False).encode("ascii")
-
-
-def where_it_failed(error):
-    """The type and the place of an error. Not its message: that can hold text of a session."""
-    place = error.__traceback__
-    while place.tb_next:
-        place = place.tb_next
-    return f"{type(error).__name__} in {os.path.basename(place.tb_frame.f_code.co_filename)}:{place.tb_lineno}"
+    """Without the recent cards and the data of the units."""
+    units = {unit_id: {**entry, "data": None, "problem": "cut"} for unit_id, entry in state["units"].items()}
+    cut = notice("workspace", "", ".", "cut")
+    return {**state, "recent": [], "units": units, "notices": _with_cut(state["notices"], cut)}
 
 
 def shown_name(name):
@@ -368,10 +324,10 @@ class _Notices:
         self._entries = []
 
     def add(self, file, problem, errors=()):
-        self._entries.append(_notice("session", self._start, file, problem, errors))
+        self._entries.append(notice("session", self._start, file, problem, errors))
 
     def entries(self):
-        return _at_most(self._entries, MAX_NOTICES_PER_SOURCE, _notice("session", self._start, "requests", "too-many"))
+        return at_most(self._entries, MAX_NOTICES_PER_SOURCE, notice("session", self._start, "requests", "too-many"))
 
 
 class _Start:
@@ -405,7 +361,7 @@ def _read_start(sessions, name, panel_notices):
         except FileNotFoundError:
             return None
         except safe_read.Refused as refusal:
-            panel_notices.append(_notice("session", name, "session", refusal.problem))
+            panel_notices.append(notice("session", name, "session", refusal.problem))
             return None
         start = _Start(name, values, _is_connected(folder))
         with _requests_of(folder, start.notices) as requests:
@@ -424,7 +380,7 @@ def _shown_starts(starts, notices):
     if len(listed) > MAX_SESSIONS_SHOWN:
         listed = sorted(listed, key=lambda start: (start.connected, start.started), reverse=True)
         listed = listed[:MAX_SESSIONS_SHOWN]
-        too_many = _notice("session", "", "sessions", "too-many")
+        too_many = notice("session", "", "sessions", "too-many")
         if too_many not in notices:
             notices.append(too_many)
     return sorted(listed, key=lambda start: (not start.connected, start.started))
@@ -749,27 +705,12 @@ def _opened(descriptor):
         os.close(descriptor)
 
 
-def _notice(source, start, file, problem, errors=()):
-    shown = list(errors[:MAX_NOTICE_ERRORS])
-    if len(errors) > MAX_NOTICE_ERRORS:
-        shown.append(f"and {len(errors) - MAX_NOTICE_ERRORS} more")
-    return {"source": source, "start": start, "file": file, "problem": problem, "errors": shown}
-
-
-def _at_most(notices, most, marker):
-    """The first ones, with `marker` in the place of the rest."""
-    return notices if len(notices) <= most else [*notices[:most - 1], marker]
+def _at_most_notices(notices):
+    return at_most(notices, MAX_NOTICES, notice("session", "", "notices", "too-many"))
 
 
 def _with_cut(notices, cut):
-    return _at_most([*notices, cut], MAX_NOTICES, cut)
-
-
-def _empty_board(read_at):
-    stations = [{"id": station, "items": []} for station in STATION_IDS]
-    stations[-1]["groups"] = []
-    return {"read_at": read_at, "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
-            "stations": stations}
+    return at_most([*notices, cut], MAX_NOTICES, cut)
 
 
 def _start_time(name):

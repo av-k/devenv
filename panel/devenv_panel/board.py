@@ -5,7 +5,7 @@ and `Next`) and the table under `## Work`. The rules are those of `tickets_summa
 show the same words for a ticket. A session can write these files: they are read only through `safe_read`, and
 their text goes out as plain text, cut and without control characters.
 
-Not safe for two threads: the panel serves one request at a time.
+Not safe for two threads at once: `units.UnitReader` never runs two reads of one unit at the same time.
 """
 
 import datetime
@@ -63,7 +63,7 @@ class Board:
         self._forget()
 
     def read(self, workspace_folder, now):
-        """Returns the value of "board" in the state object. `now` is an aware datetime."""
+        """Returns the data of the unit `conveyor`. `now` is an aware datetime."""
         return _board_value(self._read_tickets(workspace_folder, now), now)
 
     def _forget(self):
@@ -132,8 +132,13 @@ _BOARD = Board()
 
 
 def read_board(workspace_folder_fd, now):
-    """Returns the value of "board" in the state object, with the cache of the running panel."""
+    """Returns the data of the unit `conveyor`, with the cache of the running panel."""
     return _BOARD.read(workspace_folder_fd, now)
+
+
+def read_unit(context):
+    """The reader of the unit `conveyor`."""
+    return read_board(context.workspace, context.now), []
 
 
 def _board_value(tickets, now):

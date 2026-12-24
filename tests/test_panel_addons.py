@@ -77,7 +77,7 @@ class Descriptions(AddonsTestCase):
         for name in ("selftest.conf", "baseline.conf"):
             shutil.copy(FIXTURES / "addons" / name, self.folder / name)
         example = json.loads((FIXTURES / "state-example.json").read_text(encoding="utf-8"))
-        self.assertEqual(self.read(), (example["addons"], []))
+        self.assertEqual(self.read(), (example["units"]["addons"]["data"], []))
 
     def test_should_give_defaults_to_an_empty_file(self):
         self.write("tool.conf", "")

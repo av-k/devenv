@@ -3,7 +3,7 @@
 
 It makes a small workspace and the state folder of three fake sessions, holds the locks of two of them, prints the
 command that starts the panel on it, and waits until it is stopped. The panel tests build their folders with the
-same class.
+same class, and small stand-ins for the files of the page.
 """
 
 import datetime
@@ -187,6 +187,20 @@ order=40
 }
 
 
+def write_page_files(folder, registry):
+    """Every file that the server wants for these units, with its own name as the text; returns the folder."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(REPOSITORY / "panel"))
+    from devenv_panel.server import SCRIPTS_MARKER, STYLES_MARKER, static_files
+
+    for name, _ in static_files(registry).values():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(f"stand-in for {name}\n")
+    page = [b'<html lang="__LANG__">', STYLES_MARKER, SCRIPTS_MARKER, b""]
+    (folder / "index.html").write_bytes(b"\n".join(page))
+    return folder
+
+
 def write_workspace(workspace):
     for ticket, text in TICKETS.items():
         folder = workspace / "docs" / ticket
@@ -205,7 +219,7 @@ def answer_first_option(state, session, card_id):
     from devenv_panel.cards import card_digest
     from devenv_panel.state import Panel
 
-    panel = Panel(str(state.folder), str(state.workspace), read_board=None, read_addons=None)
+    panel = Panel(str(state.folder), str(state.workspace), units=())
     digest = card_digest((session.cards / f"{card_id}.json").read_bytes())
     panel.answer({"start": session.start, "card": card_id, "card_sha256": digest, "choice": 1})
 

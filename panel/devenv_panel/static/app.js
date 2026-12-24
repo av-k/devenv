@@ -1,11 +1,16 @@
-/* global PANEL_STRINGS, FORCED_THEMES, SYSTEM_THEME, storedTheme, chooseTheme, readStored, writeStored */
+/* global PANEL_STRINGS, devenvPanel */
+/* global FORCED_THEMES, SYSTEM_THEME, storedTheme, chooseTheme, readStored, writeStored */
 'use strict';
+
+const {
+  agentName, button, clockTime, copyRow, duration, el, fill, goTo, lookUp, nodeByFocusKey, renderWhenChanged, setText,
+  shortName, showStatus, switchButton
+} = devenvPanel.ui;
 
 const POLL_INTERVAL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 10000;
-// These two are limits of cards.py.
+// A limit of cards.py.
 const MAX_ANSWER_TEXT_CHARS = 2000;
-const MAX_OPTIONS = 4;
 const TEXT_PREVIEW_CHARS = 30;
 const NARROW_SCREEN = '(max-width: 760px)';
 const TOKEN_HEADER = 'X-Devenv-Panel-Token';
@@ -16,10 +21,10 @@ const NOTIFY_STORAGE_KEY = 'devenv-panel-notify';
 const NOTIFY_ON = 'on';
 const ICON = '/static/icon.svg';
 const WAITING_ICON = '/static/icon-waiting.svg';
+const INBOX = 'inbox';
 const ANSWERABLE_KINDS = ['choice', 'confirm', 'text', 'note'];
 const LIST_GROUPS = ['waiting', 'sent', 'later', 'lost'];
 const GROUP_TITLES = { waiting: 'groupWaiting', sent: 'groupSent', later: 'groupLater', lost: 'groupLost' };
-const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'agy' };
 // Control characters and direction marks: the panel refuses an answer text that holds one.
 const FORBIDDEN_TEXT_CHARS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -27,23 +32,22 @@ const view = {
   token: null,
   data: null, // the last object of /api/state
   generation: 0, // grows with every write, so that an older read is dropped
-  sending: null, // {key, card, hadFocus} of the pressed button while its write runs; a switch has no card
+  // {key, place, card, hadFocus} of the pressed button while its write runs. `place` is the node that holds the
+  // button, and `card` is null when the write belongs to no card.
+  sending: null,
   isOffline: false,
-  tab: 'inbox',
+  tab: INBOX,
   theme: storedTheme(),
   language: firstLanguage(),
   selected: null, // cardKey of the card in the details pane
   drafts: new Map(), // cardVersion -> {choice, text}
   droppedDrafts: new Set(), // cardKey of the cards whose dropped draft the owner has not been told about
   status: null, // {card, key} with the key of a text, or {card, code} with an error code
-  switchStatus: null, // {key} or {code}, like `status`
   isNotifyOn: readStored(NOTIFY_STORAGE_KEY) === NOTIFY_ON,
-  isNotifyRefused: false,
-  work: null, // workKey of the item in the Conveyor's details pane
-  openGroups: new Set() // done groups that show their items
+  isNotifyRefused: false
 };
 
-const renderedSignatures = new Map();
+devenvPanel.texts = { t, language: () => view.language };
 
 /* Texts */
 
@@ -62,105 +66,13 @@ function table(name) {
   return PANEL_STRINGS[view.language][name];
 }
 
-function fill(text, values) {
-  return text.replace(/\{(\w+)\}/g, (field, name) => Object.hasOwn(values, name) ? values[name] : field);
-}
-
-// For a word that comes from the server: only an own key of the table counts.
-function lookUp(words, word, fallback = word) {
-  return Object.hasOwn(words, word) ? words[word] : fallback;
-}
-
-function duration(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 1) return t('underMinute');
-  if (minutes < 60) return t('minutes', { m: minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return t('hours', { h: hours, m: minutes % 60 });
-  return t('days', { d: Math.floor(hours / 24), h: hours % 24 });
-}
-
-function clockTime(isoTime) {
-  const date = new Date(isoTime);
-  if (Number.isNaN(date.getTime())) return String(isoTime);
-  const isToday = date.toDateString() === new Date().toDateString();
-  const day = isToday ? {} : { day: '2-digit', month: '2-digit' };
-  return new Intl.DateTimeFormat(view.language, { ...day, hour: '2-digit', minute: '2-digit' }).format(date);
-}
-
-// "devenv-shop-1a2b3c4d-claude-1" -> "claude-1"
-function shortName(sessionName) {
-  const match = /-([a-z]+-[0-9]+)$/.exec(sessionName);
-  return match ? match[1] : sessionName;
-}
-
-function agentName(agent) {
-  return lookUp(AGENT_NAMES, agent);
-}
-
 // The name on the card comes first: the launcher knows only what it started, and that can be a shell.
 function askerName(entry) {
   return entry.card.agent || agentName(entry.agent);
 }
 
-/* DOM helpers */
-
 function byId(id) {
   return document.getElementById(id);
-}
-
-// Children that are strings become text nodes: no text is ever read as markup.
-function el(tag, className, ...children) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.append(...children.filter((child) => child !== null && child !== undefined && child !== ''));
-  return node;
-}
-
-function button(className, focusKey, onClick, ...children) {
-  const node = el('button', className, ...children);
-  node.type = 'button';
-  node.dataset.focusKey = focusKey;
-  node.addEventListener('click', onClick);
-  return node;
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
-// Rebuilds the children only when what they show or the language has changed, and keeps the focus and the caret.
-function renderWhenChanged(container, signature, build) {
-  const next = JSON.stringify([view.language, signature]);
-  if (renderedSignatures.get(container) === next) return;
-  renderedSignatures.set(container, next);
-  const focus = rememberFocus(container);
-  container.replaceChildren(...build().filter(Boolean));
-  restoreFocus(container, focus);
-}
-
-function nodeByFocusKey(container, key) {
-  return [...container.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === key);
-}
-
-function rememberFocus(container) {
-  const node = document.activeElement;
-  if (!node || !container.contains(node) || !node.dataset.focusKey) return null;
-  return { key: node.dataset.focusKey, start: node.selectionStart, end: node.selectionEnd };
-}
-
-function restoreFocus(container, focus) {
-  if (!focus) return;
-  const node = nodeByFocusKey(container, focus.key);
-  if (!node) return;
-  node.focus({ preventScroll: true });
-  if (node.tagName === 'INPUT') node.setSelectionRange(focus.start, focus.end);
-}
-
-// Brings a node on the page into view and moves the focus there.
-function goTo(node, block = 'start') {
-  node.focus({ preventScroll: true });
-  node.scrollIntoView({ block });
 }
 
 /* Cards */
@@ -243,7 +155,7 @@ function dropStaleDrafts() {
 
 // Once for each card, and only while the owner can see its details.
 function tellDroppedDraft() {
-  if (view.tab !== 'inbox' || document.visibilityState === 'hidden') return;
+  if (view.tab !== INBOX || document.visibilityState === 'hidden') return;
   if (!view.droppedDrafts.delete(view.selected)) return;
   view.status = { card: view.selected, code: 'draft-dropped' };
   renderStatus();
@@ -296,13 +208,9 @@ function renderSessionNotices() {
   const line = byId('session-notices');
   line.hidden = !count;
   renderWhenChanged(line, count, () => [
-    t('sessionNotices', { n: count }), ' ', button('link', 'show-notices', openNotices, t('showNotices'))
+    t('sessionNotices', { n: count }), ' ',
+    button('link', 'show-notices', () => openTab('addons', 'notices'), t('showNotices'))
   ]);
-}
-
-function openNotices() {
-  showTab('addons');
-  goTo(byId('notices-title'));
 }
 
 function urgencyWord(entry) {
@@ -504,20 +412,6 @@ function hostRun(entry) {
   return el('div', 'host-run', copyRow(entry.card.script), el('p', '', t(reason)));
 }
 
-function copyRow(text) {
-  const copy = button('copy', 'copy', () => copyText(text, copy), t('copy'));
-  return el('div', 'copy-row', el('pre', '', text), copy);
-}
-
-async function copyText(text, copyButton) {
-  try {
-    await navigator.clipboard.writeText(text);
-    copyButton.textContent = t('copied');
-  } catch {
-    copyButton.textContent = t('copyFailed');
-  }
-}
-
 function actions(entry) {
   const parts = [];
   if (isAnswerable(entry)) parts.push(...answerControls(entry));
@@ -573,16 +467,16 @@ function preview(text) {
 }
 
 function renderStatus() {
-  showStatus(byId('card-status'), view.status && view.status.card === view.selected ? view.status : null);
-}
-
-function showStatus(node, status) {
-  setText(node, status ? statusText(status) : '');
-  node.classList.toggle('bad', Boolean(status && status.code));
+  const status = view.status && view.status.card === view.selected ? view.status : null;
+  showStatus(byId('card-status'), status ? statusText(status) : '', Boolean(status && status.code));
 }
 
 function statusText({ key, code }) {
   return code ? lookUp(table('errors'), code, t('failed', { code })) : t(key);
+}
+
+function helpLink(focusKey) {
+  return button('link', focusKey, () => openTab('help'), t('openHelp'));
 }
 
 /* Inbox: sessions and recent cards */
@@ -610,236 +504,6 @@ function renderRecent() {
     el('code', '', note.id))));
 }
 
-/* Conveyor */
-
-function workKey(stationId, item) {
-  return [stationId, item.file, item.kind, item.title].join('\n');
-}
-
-function stationName(id) {
-  return lookUp(table('stations'), id);
-}
-
-function stateWord(state) {
-  return lookUp(table('states'), state);
-}
-
-function waitingWord(waiting) {
-  return waiting ? lookUp(table('waiting'), waiting, t('waitingOther', { who: waiting })) : '';
-}
-
-function itemsOfStation(station) {
-  return station.groups ? station.groups.flatMap((group) => group.items) : station.items;
-}
-
-function renderConveyor() {
-  const { board } = view.data;
-  setText(byId('ticket-counts'), t('ticketCounts', {
-    total: board.tickets_total,
-    hidden: board.tickets_without_state,
-    time: clockTime(board.read_at)
-  }));
-  byId('why-hidden').hidden = !board.tickets_without_state;
-  byId('left-out').hidden = !board.left_out;
-  setText(byId('left-out'), board.left_out ? t('leftOut', { n: board.left_out }) : '');
-  const signature = [board.stations, view.work, [...view.openGroups]];
-  renderWhenChanged(byId('board'), signature, () => board.stations.map(stationColumn));
-  renderWorkDetails();
-}
-
-function stationColumn(station) {
-  const parts = station.groups
-    ? station.groups.flatMap((group) => doneGroup(station.id, group))
-    : station.items.map((item) => workCard(station.id, item));
-  return el('section', 'column',
-    el('h2', 'section', stationName(station.id), ' ', el('span', 'badge', String(itemsOfStation(station).length))),
-    ...(parts.length ? parts : [el('p', 'note', t('stationEmpty'))]));
-}
-
-function doneGroup(stationId, group) {
-  const key = `${group.ticket}\n${group.file}`;
-  const isOpen = view.openGroups.has(key);
-  const toggle = button('work group', `group:${key}`, () => toggleGroup(key),
-    el('span', '', `${isOpen ? '▾' : '▸'} ${t('doneItems', { ticket: group.ticket, n: group.count })}`));
-  toggle.setAttribute('aria-expanded', String(isOpen));
-  return [toggle, ...(isOpen ? group.items.map((item) => workCard(stationId, item)) : [])];
-}
-
-function toggleGroup(key) {
-  if (!view.openGroups.delete(key)) view.openGroups.add(key);
-  render();
-}
-
-function workCard(stationId, item) {
-  const key = workKey(stationId, item);
-  const card = button('work', `work:${key}`, () => selectWork(key),
-    el('strong', '', item.title),
-    item.ticket === item.title ? null : el('span', 'note', item.ticket),
-    el('span', 'note', stateWord(item.state)),
-    item.waiting ? el('span', 'work-waiting', waitingWord(item.waiting)) : null);
-  card.setAttribute('aria-current', String(key === view.work));
-  return card;
-}
-
-function selectWork(key) {
-  view.work = view.work === key ? null : key;
-  render();
-  if (view.work) byId('work-details').scrollIntoView({ block: 'nearest' });
-}
-
-function selectedWork() {
-  for (const station of view.data.board.stations) {
-    const item = itemsOfStation(station).find((candidate) => workKey(station.id, candidate) === view.work);
-    if (item) return { stationId: station.id, item };
-  }
-  return null;
-}
-
-function renderWorkDetails() {
-  const work = selectedWork();
-  const box = byId('work-details');
-  box.hidden = !work;
-  renderWhenChanged(box, work, () => work ? workParts(work) : []);
-}
-
-function workParts({ stationId, item }) {
-  const rows = [
-    ['station', stationName(stationId)],
-    ['state', stateWord(item.state)],
-    ['waitingFor', waitingWord(item.waiting)],
-    ['nextStep', item.next],
-    ['evidence', item.evidence],
-    ['file', el('code', '', item.file)]
-  ];
-  return [
-    el('h2', '', item.title),
-    el('p', 'note', item.ticket),
-    el('dl', 'work-facts', ...rows.flatMap(([label, value]) => [el('dt', 'note', t(label)), el('dd', '', value || '—')]))
-  ];
-}
-
-/* Add-ons */
-
-// A text of a workspace description: the page's language, then English, then the id.
-function addonText(texts, id) {
-  return lookUp(texts, view.language, lookUp(texts, FALLBACK_LANGUAGE, id));
-}
-
-function renderAddons() {
-  const addons = [...view.data.addons].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
-  renderWhenChanged(byId('addon-rows'), addons, () => addons.map(addonRow));
-  showStatus(byId('switch-status'), view.switchStatus);
-  renderNotices();
-}
-
-function addonRow(addon) {
-  const isBuiltIn = addon.source === 'panel';
-  const ownTexts = lookUp(table('builtIn'), addon.id, { title: addon.id, what: addon.id });
-  const title = isBuiltIn ? ownTexts.title : addonText(addon.title, addon.id);
-  const what = isBuiltIn ? ownTexts.what : addonText(addon.what, addon.id);
-  const configured = isBuiltIn ? addonSwitch(addon, title) : addonText(addon.configured, addon.id);
-  return el('tr', '',
-    el('td', 'addon-name',
-      el('strong', '', title),
-      isBuiltIn ? null : el('span', 'badge', t('byWorkspace')),
-      ...addon.warnings.map((warning) => el('span', 'warn small', `! ${warning}`))),
-    labelledCell('addonWhat', what),
-    labelledCell('addonAgents', el('span', 'chips', ...addon.agents.map((agent) => el('span', 'badge', agentName(agent))))),
-    labelledCell('addonConfigured', configured));
-}
-
-// The label shows on a narrow screen, where the table has no header row.
-function labelledCell(label, content) {
-  const cell = el('td', '', content);
-  cell.dataset.columnLabel = t(label);
-  return cell;
-}
-
-function addonSwitch(addon, title) {
-  if (!addon.switch) return '';
-  const { id, on } = addon.switch;
-  const control = switchButton(`switch:${id}`, on, () => flipSwitch(id, !on), t(on ? 'on' : 'off'));
-  control.setAttribute('aria-label', title);
-  return control;
-}
-
-function switchButton(focusKey, isOn, onClick, label) {
-  const control = button('switch', focusKey, onClick, el('span', 'switch-track'), el('span', '', label));
-  control.setAttribute('role', 'switch');
-  control.setAttribute('aria-checked', String(isOn));
-  return control;
-}
-
-function renderNotices() {
-  const { notices } = view.data;
-  renderWhenChanged(byId('notice-list'), notices, () => {
-    if (!notices.length) return [el('li', 'note', t('noNotices'))];
-    return notices.map(noticeRow);
-  });
-}
-
-// "<session name>.<time>.<8 hex digits>" -> the session name, short as in the inbox
-function sessionOfStart(start) {
-  return shortName(start.split('.').slice(0, -2).join('.'));
-}
-
-function noticeRow(notice) {
-  return el('li', 'notice',
-    el('div', '', el('strong', '', noticeSource(notice)), ' · ', el('code', '', notice.file)),
-    notice.start ? el('div', 'note', t('startFolder'), ' ', el('code', '', notice.start)) : null,
-    el('div', '', lookUp(table('problems'), notice.problem)),
-    notice.errors.length ? el('ul', 'note', ...notice.errors.map((error) => el('li', '', error))) : null);
-}
-
-function noticeSource({ source, start }) {
-  const word = lookUp(table('sources'), source);
-  return start ? `${word} · ${sessionOfStart(start)}` : word;
-}
-
-/* Help */
-
-function renderHelp() {
-  const notify = { isOn: isNotifying(), problem: notifyProblem() };
-  renderWhenChanged(byId('panel-help'), notify, () => table('help').map(helpSection));
-}
-
-function helpSection({ id, title, parts }) {
-  const heading = el('h2', '', helpText(title));
-  heading.id = `help-${id}`;
-  heading.tabIndex = -1;
-  return el('section', 'box', heading, ...parts.map(helpPart));
-}
-
-function helpPart(part) {
-  if (part.control === 'notify') return notifyControl();
-  if (Array.isArray(part)) return el('ul', '', ...part.map((point) => el('li', '', ...helpNodes(point))));
-  return el('p', '', ...helpNodes(part));
-}
-
-function helpText(text) {
-  return fill(text, { ...PANEL_STRINGS[view.language], maxOptions: MAX_OPTIONS });
-}
-
-// `...` is code and [[...]] is a key of the keyboard.
-function helpNodes(text) {
-  return helpText(text).split(/(`[^`]+`|\[\[[^\]]+\]\])/).map((piece) => {
-    if (piece.startsWith('`')) return el('code', '', piece.slice(1, -1));
-    if (piece.startsWith('[[')) return el('kbd', '', piece.slice(2, -2));
-    return piece;
-  });
-}
-
-function helpLink(focusKey) {
-  return button('link', focusKey, () => openHelp(), t('openHelp'));
-}
-
-// At a section, or at the start with the focus on the tab.
-function openHelp(sectionId) {
-  showTab('help');
-  if (sectionId) goTo(byId(`help-${sectionId}`));
-  else goTo(byId('tab-help'), 'nearest');
-}
-
 /* Notifications of the browser */
 
 function isNotifying() {
@@ -851,19 +515,25 @@ function notifyProblem() {
   return Notification.permission === 'denied' || view.isNotifyRefused ? 'notifyRefused' : '';
 }
 
-function notifyControl() {
+// One node for the whole life of the page: the core keeps it up to date, wherever a unit has put it.
+const notifyBox = el('div', 'notify');
+
+function renderNotifyControl() {
+  const isOn = isNotifying();
   const problem = notifyProblem();
-  return el('div', 'notify',
-    switchButton('notify', isNotifying(), flipNotify, t('notify')),
+  renderWhenChanged(notifyBox, [isOn, problem], () => [
+    switchButton('notify', isOn, flipNotify, t('notify')),
     el('p', 'note', t('notifyWhat')),
-    problem ? el('p', 'bad', t(problem)) : null);
+    problem ? el('p', 'bad', t(problem)) : null
+  ]);
+  return notifyBox;
 }
 
 async function flipNotify() {
   const isOn = !isNotifying() && await askToNotify();
   view.isNotifyOn = isOn;
   writeStored(NOTIFY_STORAGE_KEY, isOn ? NOTIFY_ON : null);
-  renderHelp();
+  renderNotifyControl();
 }
 
 async function askToNotify() {
@@ -891,7 +561,7 @@ function notifyAbout(entry) {
       notification.close();
       // Selected first: the card that was open before must not count as seen when the tab shows.
       selectCard(key);
-      showTab('inbox');
+      showTab(INBOX);
       openCard(key);
     });
   } catch {
@@ -899,16 +569,173 @@ function notifyAbout(entry) {
   }
 }
 
+/* Units: the parts of the panel that have a script of their own in units/ */
+
+const registeredUnits = [];
+const unitTabs = new Map(); // id of a unit -> what addUnitTab() keeps for it
+let hasStarted = false;
+
+// A control that belongs to the core and stands in the content of a unit.
+const CONTROLS = { notify: renderNotifyControl };
+
+devenvPanel.registerTab = (unit) => {
+  const reason = whyRefused(unit);
+  if (reason) console.error(`The part "${unit.id}" is not on the panel: ${reason}.`);
+  else registeredUnits.push(unit);
+};
+
+function whyRefused({ id, strings, render: renderContent }) {
+  if (id === INBOX || registeredUnits.some((unit) => unit.id === id)) return 'its id is taken';
+  if (typeof renderContent !== 'function') return 'it has no render()';
+  if (!Object.keys(PANEL_STRINGS).every((language) => strings?.[language]?.tab)) return 'its tab has no name';
+  return hasStarted ? 'the page has already started' : '';
+}
+
+// The tab button and the tab panel. The core writes its own lines above `root`; the unit owns all that is in `root`.
+function addUnitTab(unit) {
+  const { id } = unit;
+  const name = el('span');
+  const count = unit.count ? el('span', 'badge') : null;
+  const tabButton = el('button', '', name, ' ', count);
+  tabButton.type = 'button';
+  tabButton.id = `tab-${id}`;
+  tabButton.dataset.tab = id;
+  tabButton.setAttribute('role', 'tab');
+  tabButton.setAttribute('aria-controls', `panel-${id}`);
+  byId('tabs').append(tabButton);
+
+  const problemLine = unitLine('callout warn');
+  const failureLine = unitLine('callout bad');
+  const root = el('div');
+  const tabPanel = el('section', '', failureLine, problemLine, root);
+  tabPanel.id = `panel-${id}`;
+  tabPanel.hidden = true;
+  tabPanel.dataset.unit = id;
+  tabPanel.setAttribute('role', 'tabpanel');
+  tabPanel.setAttribute('aria-labelledby', tabButton.id);
+  byId('panels').append(tabPanel);
+
+  // failedCalls: names of the unit's functions that threw at their last call; reported: errors that the console has.
+  const tab = { unit, name, count, problemLine, failureLine, root, failedCalls: new Set(), reported: new Set() };
+  tab.panel = panelFor(tab);
+  unitTabs.set(id, tab);
+}
+
+function unitLine(className) {
+  const line = el('p', className);
+  line.hidden = true;
+  line.setAttribute('role', 'status');
+  return line;
+}
+
+// All that a unit gets from the page.
+function panelFor(tab) {
+  const textOrTable = (key) => lookUp(tab.unit.strings[view.language], key, table(key));
+  return Object.freeze({
+    ui: devenvPanel.ui,
+    t: (key, values = {}) => fill(textOrTable(key), values),
+    table: textOrTable,
+    language: () => view.language,
+    state: () => view.data,
+    openTab,
+    redraw: () => renderUnit(tab),
+    control: (name) => lookUp(CONTROLS, name, () => null)(),
+    write: (focusKey, path, body, onDone) => {
+      if (view.sending) return;
+      write({ focusKey, place: tab.root }, path, body, (code) => attempt(tab, 'onDone', () => onDone(code)));
+      render();
+    }
+  });
+}
+
+// An error in a unit must not stop the page: its tab says so, and the console gets each error once.
+function attempt(tab, call, action) {
+  try {
+    action();
+    tab.failedCalls.delete(call);
+  } catch (error) {
+    tab.failedCalls.add(call);
+    reportOnce(tab, call, error);
+  }
+  const hasFailed = tab.failedCalls.size > 0;
+  tab.failureLine.hidden = !hasFailed;
+  setText(tab.failureLine, hasFailed ? t('unitFailed') : '');
+  tab.root.hidden = tab.failedCalls.has('render');
+  return !tab.failedCalls.has(call);
+}
+
+function reportOnce(tab, call, error) {
+  const text = `${call}: ${errorText(error)}`;
+  if (tab.reported.has(text)) return;
+  tab.reported.add(text);
+  console.error(`The part "${tab.unit.id}" failed in ${call}():`, error);
+}
+
+// A script can throw anything, also an object that cannot become a text.
+function errorText(error) {
+  try {
+    return String(error);
+  } catch {
+    return 'an error without a text';
+  }
+}
+
+// The entry of the state object, or null for a unit without data.
+function entryOf({ unit }) {
+  return view.data ? lookUp(view.data.units, unit.id, null) : null;
+}
+
+function canRender({ unit }) {
+  return Boolean(view.data || unit.showsBeforeState);
+}
+
+function renderUnits() {
+  unitTabs.forEach(renderCount);
+  if (view.tab !== INBOX) renderUnit(unitTabs.get(view.tab));
+}
+
+function renderCount(tab) {
+  if (!tab.count || !view.data) return;
+  let count = '';
+  attempt(tab, 'count', () => { count = String(tab.unit.count(entryOf(tab), tab.panel) ?? ''); });
+  setText(tab.count, count);
+  tab.count.hidden = !count;
+}
+
+function renderUnit(tab) {
+  if (!canRender(tab)) return;
+  const entry = entryOf(tab);
+  const problem = entry && entry.problem;
+  tab.problemLine.hidden = !problem;
+  setText(tab.problemLine, problem ? lookUp(table('unitProblems'), problem) : '');
+  attempt(tab, 'render', () => tab.unit.render(tab.root, entry, tab.panel));
+  showSending();
+}
+
+// Only the tab in view is rendered at every state, so a tab is rendered when it is opened.
+function openUnit(id) {
+  const tab = unitTabs.get(id);
+  if (!tab) return;
+  // What failed after an earlier click is over. A failed render or count goes away when that call works again.
+  tab.failedCalls.delete('open');
+  tab.failedCalls.delete('onDone');
+  renderUnit(tab);
+}
+
+// Whether the unit could show that part of its content.
+function openPart(id, part) {
+  const tab = unitTabs.get(id);
+  if (!tab || !tab.unit.open || !canRender(tab) || tab.failedCalls.has('render')) return false;
+  return attempt(tab, 'open', () => tab.unit.open(part, tab.panel));
+}
+
 /* Header and tabs */
 
 function renderHeader() {
-  const { workspace, board, notices } = view.data;
-  const owner = board.stations.find((station) => station.id === 'owner');
+  const { workspace } = view.data;
   setText(byId('workspace-name'), workspace.name);
   setText(byId('workspace-path'), t('workspacePath', { path: workspace.path }));
   setText(byId('count-inbox'), String(cardsOfGroup('waiting').length));
-  setText(byId('count-conveyor'), t('countOwner', { n: owner ? owner.items.length : 0 }));
-  setText(byId('count-addons'), t('countNotices', { n: notices.length }));
 }
 
 // The title and the icon of the browser tab say how many cards wait.
@@ -932,12 +759,19 @@ function showTab(name) {
     tab.tabIndex = isSelected ? 0 : -1;
   }
   showPanel();
+  openUnit(name);
   tellDroppedDraft();
 }
 
-// Only the help has something to show before the first state.
+// Shows one part of a tab, or only the tab: then the focus goes to its button.
+function openTab(id, part = null) {
+  if (id !== INBOX && !unitTabs.has(id)) return;
+  showTab(id);
+  if (part === null || !openPart(id, part)) goTo(byId(`tab-${id}`), 'nearest');
+}
+
 function showPanel() {
-  const isLoading = !view.data && view.tab !== 'help';
+  const isLoading = view.tab === INBOX ? !view.data : !canRender(unitTabs.get(view.tab));
   byId('loading').hidden = !isLoading;
   for (const { dataset } of tabButtons()) byId(`panel-${dataset.tab}`).hidden = isLoading || dataset.tab !== view.tab;
 }
@@ -989,8 +823,8 @@ function handleKeys(event) {
   if (!view.token || event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.key === '?' && event.target.tagName !== 'INPUT') {
     event.preventDefault();
-    openHelp();
-  } else if (view.tab === 'inbox' && view.data) {
+    openTab('help');
+  } else if (view.tab === INBOX && view.data) {
     handleInboxKeys(event);
   }
 }
@@ -1055,8 +889,12 @@ async function poll() {
   isPolling = false;
   if (!view.token) return;
   const isOutdated = generation !== view.generation;
-  if (data && !isOutdated) takeState(data);
-  pollTimer = setTimeout(poll, isOutdated ? 0 : POLL_INTERVAL_MS);
+  try {
+    if (data && !isOutdated) takeState(data);
+  } finally {
+    // Also after an error: the page must go on reading the state.
+    pollTimer = setTimeout(poll, isOutdated ? 0 : POLL_INTERVAL_MS);
+  }
 }
 
 function takeState(data) {
@@ -1108,10 +946,10 @@ async function post(path, body) {
   }
 }
 
-// One write at a time; the state is read again after it. `focusKey` names the pressed button, and `onDone` gets
-// {key} with `doneKey`, or {code} with an error code. `card` is the cardKey of a write that belongs to a card.
-async function write({ focusKey, card = null }, path, body, doneKey, onDone) {
-  startSending(focusKey, card);
+// One write at a time; the state is read again after it. `focusKey` names the pressed button in the node `place`, and
+// `card` is the cardKey of a write that belongs to a card. `onDone` gets '' when all is done, else an error code.
+async function write({ focusKey, place, card = null }, path, body, onDone) {
+  startSending(focusKey, place, card);
   const code = await post(path, body);
   endSending();
   view.generation += 1;
@@ -1119,13 +957,13 @@ async function write({ focusKey, card = null }, path, body, doneKey, onDone) {
     showTokenLine();
     return;
   }
-  onDone(code ? { code } : { key: doneKey });
+  onDone(code);
   render();
   poll();
 }
 
-function startSending(focusKey, card) {
-  view.sending = { key: focusKey, card, hadFocus: false };
+function startSending(focusKey, place, card) {
+  view.sending = { key: focusKey, place, card, hadFocus: false };
   view.sending.hadFocus = document.activeElement === sendingButton();
 }
 
@@ -1133,8 +971,8 @@ function startSending(focusKey, card) {
 // buttons of all cards have the same keys: when another card is open, the pressed button is not on the page.
 function sendingButton() {
   if (!view.sending) return null;
-  const { key, card } = view.sending;
-  return card === null || card === view.selected ? nodeByFocusKey(document, key) : null;
+  const { key, place, card } = view.sending;
+  return card === null || card === view.selected ? nodeByFocusKey(place, key) : null;
 }
 
 function showSending() {
@@ -1159,8 +997,8 @@ function writeForCard(entry, focusKey, path, body, doneKey) {
   if (view.sending) return;
   const card = cardKey(entry);
   view.status = null;
-  write({ focusKey, card }, path, body, doneKey, (result) => {
-    if (view.selected === card) view.status = { card, ...result };
+  write({ focusKey, place: byId('card-details'), card }, path, body, (code) => {
+    if (view.selected === card) view.status = code ? { card, code } : { card, key: doneKey };
   });
   render();
 }
@@ -1176,24 +1014,17 @@ function putOff(entry) {
   writeForCard(entry, 'later', '/api/later', { start: entry.start, card: entry.id, later: !entry.later }, 'saved');
 }
 
-function flipSwitch(id, on) {
-  if (view.sending) return;
-  view.switchStatus = null;
-  write({ focusKey: `switch:${id}` }, '/api/switch', { id, on }, 'saved', (result) => { view.switchStatus = result; });
-  render();
-}
-
 /* Start */
 
 function render() {
   showWaitingSignal();
   showPanel();
-  renderHelp();
-  if (!view.data) return;
-  renderHeader();
-  renderInbox();
-  renderConveyor();
-  renderAddons();
+  renderNotifyControl();
+  if (view.data) {
+    renderHeader();
+    renderInbox();
+  }
+  renderUnits();
   showSending();
 }
 
@@ -1227,10 +1058,13 @@ function fillPageTexts() {
   for (const node of document.querySelectorAll('[data-language]')) {
     node.textContent = PANEL_STRINGS[node.dataset.language].languageName;
   }
+  for (const { name, panel } of unitTabs.values()) name.textContent = panel.t('tab');
   showOffline(view.isOffline);
 }
 
 function start() {
+  hasStarted = true;
+  registeredUnits.forEach(addUnitTab);
   fillPageTexts();
   showTab(view.tab);
   showThemeChoice();
@@ -1241,7 +1075,6 @@ function start() {
   byId('themes').addEventListener('click', handleThemeClick);
   byId('languages').addEventListener('click', handleLanguageClick);
   byId('back-to-list').addEventListener('click', backToList);
-  byId('why-hidden').addEventListener('click', () => openHelp('conveyor'));
   document.addEventListener('keydown', handleKeys);
   document.addEventListener('visibilitychange', tellDroppedDraft);
   // A new address from the terminal in the same tab changes the fragment only: no reload happens.
@@ -1249,4 +1082,5 @@ function start() {
   connect();
 }
 
-start();
+// By then every deferred script has run, so every unit has registered itself.
+document.addEventListener('DOMContentLoaded', start);

@@ -8,8 +8,11 @@
 <link id="page-icon" rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
+<!-- unit styles -->
+<script src="/static/ui.js" defer></script>
 <script src="/static/strings.js" defer></script>
 <script src="/static/app.js" defer></script>
+<!-- unit scripts -->
 </head>
 <body>
 <div id="offline" class="banner" role="status" aria-live="polite"></div>
@@ -36,17 +39,10 @@
       <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-controls="panel-inbox">
         <span data-text="tabInbox"></span> <span id="count-inbox" class="badge"></span>
       </button>
-      <button type="button" role="tab" id="tab-conveyor" data-tab="conveyor" aria-controls="panel-conveyor">
-        <span data-text="tabConveyor"></span> <span id="count-conveyor" class="badge"></span>
-      </button>
-      <button type="button" role="tab" id="tab-addons" data-tab="addons" aria-controls="panel-addons">
-        <span data-text="tabAddons"></span> <span id="count-addons" class="badge"></span>
-      </button>
-      <button type="button" role="tab" id="tab-help" data-tab="help" aria-controls="panel-help" data-text="tabHelp"></button>
     </div>
   </header>
 
-  <main>
+  <main id="panels">
     <p id="loading" class="note" data-text="loading"></p>
     <section id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox" hidden>
       <p id="switch-off" class="box warning" data-text="inboxOff" hidden></p>
@@ -72,36 +68,6 @@
         </div>
       </div>
     </section>
-
-    <section id="panel-conveyor" role="tabpanel" aria-labelledby="tab-conveyor" hidden>
-      <p>
-        <span id="ticket-counts"></span>
-        <button type="button" id="why-hidden" class="link" data-text="why"></button>
-      </p>
-      <p id="left-out" class="warn" hidden></p>
-      <div id="board" class="board"></div>
-      <div id="work-details" class="box" hidden></div>
-    </section>
-
-    <section id="panel-addons" role="tabpanel" aria-labelledby="tab-addons" hidden>
-      <table class="addons">
-        <thead>
-          <tr>
-            <th scope="col" data-text="addonName"></th>
-            <th scope="col" data-text="addonWhat"></th>
-            <th scope="col" data-text="addonAgents"></th>
-            <th scope="col" data-text="addonConfigured"></th>
-          </tr>
-        </thead>
-        <tbody id="addon-rows"></tbody>
-      </table>
-      <p id="switch-status" class="status" role="status" aria-live="polite"></p>
-      <p class="note" data-text="switchesOnHost"></p>
-      <h2 id="notices-title" class="section" tabindex="-1" data-text="notices"></h2>
-      <ul id="notice-list" class="plain-list"></ul>
-    </section>
-
-    <section id="panel-help" class="help" role="tabpanel" aria-labelledby="tab-help" hidden></section>
   </main>
 
   <footer class="note" id="workspace-path"></footer>

@@ -17,7 +17,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
 from devenv_panel import server, state  # noqa: E402
-from panel_demo_state import CHOICE_CARD, HTML_CARD, FakeState  # noqa: E402
+from devenv_panel.units import UNITS  # noqa: E402
+from panel_demo_state import CHOICE_CARD, HTML_CARD, FakeState, write_page_files  # noqa: E402
 
 TIMEOUT_SECONDS = 30
 EXIT_NO_PANEL = 3
@@ -32,9 +33,10 @@ class EndToEndTest(unittest.TestCase):
         self.claude = self.state.start_session("claude")
         self.codex = self.state.start_session("codex")
         self.panel = state.Panel(str(self.state.folder), str(self.state.workspace),
-                                 read_board=lambda folder, now: {}, read_addons=lambda folder, switches: ([], []))
+                                 units=())
         self.token = server.new_token()
-        self.server = server.PanelServer(self.panel, self.token, 0)
+        page = write_page_files(Path(folder.name) / "static", UNITS)
+        self.server = server.PanelServer(self.panel, self.token, 0, static_folder=page)
         self.addCleanup(self.server.server_close)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()

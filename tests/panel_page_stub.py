@@ -5,7 +5,8 @@
 
 It serves the page's files with the headers of the real server, answers GET /api/state with
 tests/fixtures/panel/state-example.json and applies the three writes in memory. With --error the next write gets
-that error code of the API. --left-out says that the board left N items out. Every write is printed with its body.
+that error code of the API. --left-out says that the Conveyor left N items out. Every write is printed with its
+body.
 """
 
 import argparse
@@ -15,21 +16,17 @@ import json
 import pathlib
 import re
 import secrets
+import sys
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
-STATIC_DIR = TESTS_DIR.parent / "panel" / "devenv_panel" / "static"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(TESTS_DIR.parent / "panel"))
+
+from devenv_panel.server import STATIC_FOLDER, PageFiles  # noqa: E402
+from devenv_panel.units import UNITS  # noqa: E402
+
 STATE_FILE = TESTS_DIR / "fixtures" / "panel" / "state-example.json"
 
-# Path -> (file name, content type). No path from a request reaches the disk.
-STATIC_FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
-    "/static/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
-    "/static/style.css": ("style.css", "text/css; charset=utf-8"),
-    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
-    "/static/icon-waiting.svg": ("icon-waiting.svg", "image/svg+xml"),
-}
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -87,7 +84,7 @@ def apply_switch(state, body):
     if body.get("id") not in state["switches"]:
         raise ApiError("no-such-switch")
     state["switches"][body["id"]] = bool(body.get("on"))
-    for addon in state["addons"]:
+    for addon in state["units"]["addons"]["data"]:
         if addon["switch"] and addon["switch"]["id"] == body["id"]:
             addon["switch"]["on"] = bool(body.get("on"))
 
@@ -142,12 +139,8 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json(ERROR_STATUS[error.code], {"error": error.code})
                 return
             self.send_json(200, self.server.state)
-        elif self.path in STATIC_FILES:
-            name, content_type = STATIC_FILES[self.path]
-            content = (STATIC_DIR / name).read_bytes()
-            if name == "index.html":
-                content = content.replace(b"__LANG__", self.server.lang.encode())
-            self.send(200, content_type, content)
+        elif self.path in self.server.page_files:
+            self.send(200, *self.server.page_files.read(self.path))
         else:
             self.send_json(404, {"error": "not-found"})
 
@@ -175,20 +168,29 @@ def language_code(text):
     return text
 
 
+def make_server(port, lang, static_folder=STATIC_FOLDER, next_error=None, left_out=0):
+    page_files = PageFiles(static_folder, UNITS, lang)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), StubHandler)
+    server.token = secrets.token_urlsafe(24)
+    server.page_files = page_files
+    server.next_error = next_error
+    server.state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    server.state["units"]["conveyor"]["data"]["left_out"] = left_out
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=0, help="default: any free port")
     parser.add_argument("--lang", type=language_code, default="en")
     parser.add_argument("--error", choices=sorted(ERROR_STATUS), help="the answer to the next write")
-    parser.add_argument("--left-out", type=int, default=0, help="items that the board left out")
+    parser.add_argument("--left-out", type=int, default=0, help="items that the Conveyor left out")
     args = parser.parse_args()
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), StubHandler)
-    server.token = secrets.token_urlsafe(24)
-    server.lang = args.lang
-    server.next_error = args.error
-    server.state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    server.state["board"]["left_out"] = args.left_out
+    try:
+        server = make_server(args.port, args.lang, next_error=args.error, left_out=args.left_out)
+    except ValueError as error:
+        sys.exit(f"the page is not complete: {error}")
     print(f"devenv panel: http://127.0.0.1:{server.server_port}/#t={server.token}", flush=True)
     try:
         server.serve_forever()

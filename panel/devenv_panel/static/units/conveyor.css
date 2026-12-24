@@ -1,0 +1,27 @@
+[data-unit="conveyor"] .board {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(178px, 1fr));
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 4px 8px;
+  margin-bottom: 10px;
+}
+[data-unit="conveyor"] .column { background: var(--sunken); border-radius: 10px; padding: 8px; min-width: 0; }
+[data-unit="conveyor"] .column h2.section { margin-top: 0; }
+[data-unit="conveyor"] .work { display: block; width: 100%; text-align: left; color: var(--ink); margin-bottom: 8px; padding: 8px 10px; font-size: 13.5px; }
+[data-unit="conveyor"] .work > * { display: block; overflow-wrap: anywhere; }
+/* The sign that a click opens the item. A group has its own arrow. */
+[data-unit="conveyor"] .work:not(.group) { position: relative; padding-right: 24px; }
+[data-unit="conveyor"] .work:not(.group)::after { content: "›"; position: absolute; top: 6px; right: 10px; font-size: 16px; color: var(--link); }
+[data-unit="conveyor"] .work .note { font-size: 12.5px; }
+[data-unit="conveyor"] .work-waiting { border-left: 4px solid var(--control-border); padding-left: 6px; margin-top: 4px; font-size: 12.5px; }
+[data-unit="conveyor"] .work[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+[data-unit="conveyor"] .work.group { font-weight: 600; }
+[data-unit="conveyor"] .work-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 10px 0 0; }
+[data-unit="conveyor"] .work-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  [data-unit="conveyor"] .board { grid-template-columns: repeat(6, 190px); }
+  [data-unit="conveyor"] .work-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  [data-unit="conveyor"] .work-facts dd { margin-bottom: 8px; }
+}

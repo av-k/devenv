@@ -706,6 +706,98 @@ a number from 0 to 9999, 1000 by default. The id is made of lowercase letters,
 digits and `-`; `inbox` is taken by the panel. The files are text only: they add
 no switch and no command, and nothing runs or sources them.
 
+### Adding a part to the panel
+
+The Conveyor, the Add-ons tab and the Help are *units*. A new tab with its own
+data is one reader in Python, one page script, an optional style sheet, their
+tests, and one entry in `UNITS` in `panel/devenv_panel/units.py`. Nothing else
+changes. The order of the entries is the order of the tabs after **Questions**:
+
+```python
+Unit(id="reports", read=reports.read_unit, most_bytes=64 * 1024, folder="reports",
+     script="reports.js", style="reports.css"),
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Lowercase letters, digits and `-`, at most 31 characters, a letter first. `inbox` is taken |
+| `read` | The reader. Leave it out for a tab without data |
+| `most_bytes` | The most its data may take as JSON. All units together may take 1 MiB |
+| `refresh_seconds` | The seconds between two reads while nothing is written. The default is 2. A write of the owner makes every unit due at once |
+| `folder` | What the notices about the unit name. The default is its id |
+| `script`, `style` | File names in `panel/devenv_panel/static/units/`, of lowercase letters, digits and `-`. `style` is optional |
+
+The panel does not start when an entry breaks a rule or a file is missing.
+
+**The reader** is `read(context)` and returns `(data, notices)`:
+
+- `context` has `workspace` (the open directory, only during the call), `now`,
+  `switches` and `sessions` (copies of those in the state object).
+- Sessions write what it reads, so it opens files only through `safe_read`, with
+  a limit on everything. It writes nothing and starts no program.
+- `data` is any JSON value, a new one each time: the panel keeps it and sends it
+  to several requests. `notices` is a list like the one of `addons.py`, at
+  most 64 KiB as JSON. A reader that returns something else counts as failed.
+- It never runs twice at the same time. The request that finds the unit due waits
+  for it, so it must be quick. Other requests get the last value.
+
+In the state object the unit is `units.<id>`, with `data`, `read_at` and
+`problem`. `problem` is `null` or one word: `failed` (the reader raised, or the
+directory cannot be opened), `slow` (a read runs for more than 30 seconds, and
+`data` is the last value), `too-big` (over `most_bytes`), `not-read` (no value
+yet) or `cut` (the whole state was over 2 MiB). The other units and the questions
+are shown in every case.
+
+**The page script** is one plain script without a build step, in the frame of
+this example. It calls `devenvPanel.registerTab` once, while it loads:
+
+```javascript
+/* global devenvPanel */
+'use strict';
+
+(() => {
+  const STRINGS = {
+    en: { tab: 'Reports', none: 'No report yet.' },
+    ru: { tab: 'Отчёты', none: 'Отчётов пока нет.' }
+  };
+
+  function render(root, entry, panel) {
+    panel.ui.setText(root, entry.data ? entry.data.text : panel.t('none'));
+  }
+
+  devenvPanel.registerTab({ id: 'reports', strings: STRINGS, count: () => null, render });
+})();
+```
+
+- `strings` holds every text in English and Russian, as a plain literal; `tab`
+  is the name of the tab. `count(entry, panel)` gives a text or a number for the
+  tab, or `null`. An optional `open(part, panel)` shows one part when another
+  tab asks for it with `panel.openTab(id, part)`.
+- `render(root, entry, panel)` draws into `root`; `entry` is `units.<id>`, or
+  `null` for a unit without data. It runs when the tab is opened, after every
+  new state while the tab is in view, and after a language switch, so it must be
+  cheap to repeat: `panel.ui.renderWhenChanged` builds a node again only when
+  its content or the language changed, and keeps the focus. A unit that needs no
+  data sets `showsBeforeState: true` and is drawn before the first state.
+- `panel` gives `t(key, values)` and `table(name)` (the unit's own texts first,
+  then the page's), `language()`, `ui` (the shared helpers of `ui.js`),
+  `state()` (the last state object, read only), `redraw()` after a choice of
+  the unit's own, `openTab(id, part)`, `control(name)` for a control that the
+  core owns, and `write(focusKey, path, body, onDone)`: one write at a time,
+  and `onDone` gets `''` or an error code. While another write runs the call
+  does nothing, and `onDone` is not called when the page's key is no longer
+  valid.
+- A unit keeps its choices to itself and touches no node outside `root`. It shows
+  text as text, never as HTML.
+- The page shows the line for a `problem` itself. When the script throws, its tab
+  says so, and the other tabs work on.
+- Every selector of the style sheet starts with `[data-unit="<id>"]`.
+- `tests/test_panel_page_texts.py` checks the frame, the texts and the
+  selectors, and that the script names nothing of the page but `devenvPanel`.
+
+Units are code, so they come only from this repository. A file in the workspace,
+such as an add-on description, is always data.
+
 ### What holds and what does not
 
 What holds:

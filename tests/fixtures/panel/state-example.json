@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "now": "2026-12-24T12:30:00Z",
   "lang": "ru",
   "workspace": {"path": "/home/dev/work/shop", "name": "shop"},
@@ -313,157 +313,167 @@
       "errors": []
     }
   ],
-  "board": {
-    "read_at": "2026-12-24T12:29:58Z",
-    "tickets_total": 72,
-    "tickets_without_state": 70,
-    "left_out": 0,
-    "stations": [
-      {
-        "id": "plan",
-        "items": [
+  "units": {
+    "conveyor": {
+      "data": {
+        "read_at": "2026-12-24T12:29:58Z",
+        "tickets_total": 72,
+        "tickets_without_state": 70,
+        "left_out": 0,
+        "stations": [
           {
-            "kind": "row",
-            "ticket": "devenv__workflow-improvements",
-            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-            "title": "OP-1. Slice S1 of the owner panel",
-            "state": "working",
-            "waiting": "",
-            "next": "The build plan, its Codex review, then the executors",
-            "evidence": "The owner's yes to D2: owner-panel-v1/PLAN.md section 7"
-          },
-          {
-            "kind": "ticket",
-            "ticket": "T-7-reports",
-            "file": "docs/T-7-reports/CONTEXT.md",
-            "title": "T-7-reports",
-            "state": "blocked",
-            "waiting": "host",
-            "next": "Give the owner the command for the integration tests.",
-            "evidence": ""
-          }
-        ]
-      },
-      {
-        "id": "review",
-        "items": [
-          {
-            "kind": "row",
-            "ticket": "devenv__workflow-improvements",
-            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-            "title": "OP-0. Plan after the owner's feedback",
-            "state": "review",
-            "waiting": "",
-            "next": "The owner decides D3 to D14, one at a time",
-            "evidence": "owner-panel-v1/PLAN.md section 7"
-          }
-        ]
-      },
-      {
-        "id": "checks",
-        "items": [
-          {
-            "kind": "row",
-            "ticket": "devenv__workflow-improvements",
-            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-            "title": "UX-5. Session self-test",
-            "state": "verifying",
-            "waiting": "",
-            "next": "A Codex and an agy session started by the launcher",
-            "evidence": "69 tests"
-          }
-        ]
-      },
-      {
-        "id": "owner",
-        "items": [
-          {
-            "kind": "waiting",
-            "ticket": "T-12-price-lock",
-            "file": "docs/T-12-price-lock/CONTEXT.md",
-            "title": "T-12-price-lock",
-            "state": "review",
-            "waiting": "owner",
-            "next": "owner: the answer about the old click prices",
-            "evidence": ""
-          }
-        ]
-      },
-      {
-        "id": "pr-ci",
-        "items": []
-      },
-      {
-        "id": "done",
-        "items": [],
-        "groups": [
-          {
-            "ticket": "devenv__workflow-improvements",
-            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-            "count": 2,
+            "id": "plan",
             "items": [
               {
                 "kind": "row",
                 "ticket": "devenv__workflow-improvements",
                 "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-                "title": "6. Memory clean-up",
-                "state": "done",
+                "title": "OP-1. Slice S1 of the owner panel",
+                "state": "working",
                 "waiting": "",
-                "next": "",
-                "evidence": "Item 6 row below"
+                "next": "The build plan, its Codex review, then the executors",
+                "evidence": "The owner's yes to D2: owner-panel-v1/PLAN.md section 7"
               },
+              {
+                "kind": "ticket",
+                "ticket": "T-7-reports",
+                "file": "docs/T-7-reports/CONTEXT.md",
+                "title": "T-7-reports",
+                "state": "blocked",
+                "waiting": "host",
+                "next": "Give the owner the command for the integration tests.",
+                "evidence": ""
+              }
+            ]
+          },
+          {
+            "id": "review",
+            "items": [
               {
                 "kind": "row",
                 "ticket": "devenv__workflow-improvements",
                 "file": "docs/devenv__workflow-improvements/CONTEXT.md",
-                "title": "6a. Ticket summary script",
-                "state": "done",
+                "title": "OP-0. Plan after the owner's feedback",
+                "state": "review",
                 "waiting": "",
-                "next": "",
-                "evidence": "tickets-summary/"
+                "next": "The owner decides D3 to D14, one at a time",
+                "evidence": "owner-panel-v1/PLAN.md section 7"
+              }
+            ]
+          },
+          {
+            "id": "checks",
+            "items": [
+              {
+                "kind": "row",
+                "ticket": "devenv__workflow-improvements",
+                "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                "title": "UX-5. Session self-test",
+                "state": "verifying",
+                "waiting": "",
+                "next": "A Codex and an agy session started by the launcher",
+                "evidence": "69 tests"
+              }
+            ]
+          },
+          {
+            "id": "owner",
+            "items": [
+              {
+                "kind": "waiting",
+                "ticket": "T-12-price-lock",
+                "file": "docs/T-12-price-lock/CONTEXT.md",
+                "title": "T-12-price-lock",
+                "state": "review",
+                "waiting": "owner",
+                "next": "owner: the answer about the old click prices",
+                "evidence": ""
+              }
+            ]
+          },
+          {
+            "id": "pr-ci",
+            "items": []
+          },
+          {
+            "id": "done",
+            "items": [],
+            "groups": [
+              {
+                "ticket": "devenv__workflow-improvements",
+                "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                "count": 2,
+                "items": [
+                  {
+                    "kind": "row",
+                    "ticket": "devenv__workflow-improvements",
+                    "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                    "title": "6. Memory clean-up",
+                    "state": "done",
+                    "waiting": "",
+                    "next": "",
+                    "evidence": "Item 6 row below"
+                  },
+                  {
+                    "kind": "row",
+                    "ticket": "devenv__workflow-improvements",
+                    "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                    "title": "6a. Ticket summary script",
+                    "state": "done",
+                    "waiting": "",
+                    "next": "",
+                    "evidence": "tickets-summary/"
+                  }
+                ]
               }
             ]
           }
         ]
-      }
-    ]
-  },
-  "addons": [
-    {
-      "id": "inbox",
-      "source": "panel",
-      "title": {},
-      "what": {},
-      "agents": ["claude", "codex", "agy"],
-      "configured": {},
-      "order": 0,
-      "switch": {"id": "inbox", "on": true},
-      "warnings": []
-    },
-    {
-      "id": "selftest",
-      "source": "workspace",
-      "title": {"en": "Session self-test", "ru": "Самопроверка сессии"},
-      "what": {
-        "en": "Shows that the guard rails and the rules of a session are in place.",
-        "ru": "Показывает, что защита и правила в сессии на месте."
       },
-      "agents": ["claude", "codex", "agy"],
-      "configured": {"en": "always there", "ru": "всегда доступно"},
-      "order": 20,
-      "switch": null,
-      "warnings": []
+      "read_at": "2026-12-24T12:29:58Z",
+      "problem": null
     },
-    {
-      "id": "baseline",
-      "source": "workspace",
-      "title": {"en": "Baseline of owner load"},
-      "what": {"en": "Counts how much the agents write to the owner and how much the owner writes."},
-      "agents": ["claude"],
-      "configured": {"en": "on request"},
-      "order": 40,
-      "switch": null,
-      "warnings": ["unknown key: run"]
+    "addons": {
+      "data": [
+        {
+          "id": "inbox",
+          "source": "panel",
+          "title": {},
+          "what": {},
+          "agents": ["claude", "codex", "agy"],
+          "configured": {},
+          "order": 0,
+          "switch": {"id": "inbox", "on": true},
+          "warnings": []
+        },
+        {
+          "id": "selftest",
+          "source": "workspace",
+          "title": {"en": "Session self-test", "ru": "Самопроверка сессии"},
+          "what": {
+            "en": "Shows that the guard rails and the rules of a session are in place.",
+            "ru": "Показывает, что защита и правила в сессии на месте."
+          },
+          "agents": ["claude", "codex", "agy"],
+          "configured": {"en": "always there", "ru": "всегда доступно"},
+          "order": 20,
+          "switch": null,
+          "warnings": []
+        },
+        {
+          "id": "baseline",
+          "source": "workspace",
+          "title": {"en": "Baseline of owner load"},
+          "what": {"en": "Counts how much the agents write to the owner and how much the owner writes."},
+          "agents": ["claude"],
+          "configured": {"en": "on request"},
+          "order": 40,
+          "switch": null,
+          "warnings": ["unknown key: run"]
+        }
+      ],
+      "read_at": "2026-12-24T12:29:58Z",
+      "problem": null
     }
-  ]
+  }
 }

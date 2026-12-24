@@ -40,10 +40,15 @@ MOST_NOTICES = 50
 
 
 def read_addons(workspace_folder_fd, switches):
-    """Returns (the "addons" list of the state object, the notices). `switches` is {"inbox": bool}."""
+    """Returns (the data of the unit `addons`, the notices). `switches` is {"inbox": bool}."""
     described, notices = _read_descriptions(workspace_folder_fd)
     described.sort(key=lambda entry: (entry["order"], entry["id"]))
     return [_panel_entry(switches), *described], notices
+
+
+def read_unit(context):
+    """The reader of the unit `addons`."""
+    return read_addons(context.workspace, context.switches)
 
 
 def _panel_entry(switches):

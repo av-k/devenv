@@ -3,6 +3,7 @@
 folders are those that the launcher makes; the cards are written by hand, because a session can write anything."""
 
 import contextlib
+import dataclasses
 import datetime
 import io
 import json
@@ -19,7 +20,8 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import board, cards, state  # noqa: E402
+from devenv_panel import board, cards, output, state  # noqa: E402
+from devenv_panel.units import MOST_UNITS_BYTES, UNITS, Unit  # noqa: E402
 from panel_demo_state import FakeState  # noqa: E402
 
 EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
@@ -37,6 +39,15 @@ def example(name):
 
 def card_id(number):
     return f"q-20261224T120512Z-{number:08x}"
+
+
+def conveyor(read=lambda context: (BOARD, []), most_bytes=512 * 1024):
+    return Unit(id="conveyor", script="conveyor.js", read=read, most_bytes=most_bytes, folder="docs")
+
+
+def addons(data, most_bytes=320 * 1024):
+    return Unit(id="addons", script="addons.js", read=lambda context: (data, []), most_bytes=most_bytes,
+                folder=".agents/addons")
 
 
 @contextlib.contextmanager
@@ -62,8 +73,7 @@ class StateTestCase(unittest.TestCase):
         self.panel = self.new_panel()
 
     def new_panel(self, **changes):
-        settings = {"read_board": lambda folder, now: BOARD, "read_addons": lambda folder, switches: ([], []),
-                    "now": lambda: NOW, **changes}
+        settings = {"units": (conveyor(), addons([])), "now": lambda: NOW, **changes}
         return state.Panel(str(self.state.folder), str(self.state.workspace), **settings)
 
     def read(self):
@@ -166,7 +176,7 @@ class RefusedFilesTest(StateTestCase):
 
     def test_should_cut_the_errors_of_one_file(self):
         self.path.write_text(json.dumps({**example("card-choice"), **{f"k{number}": 1 for number in range(500)}}))
-        self.assertEqual(len(self.read()["notices"][0]["errors"]), state.MAX_NOTICE_ERRORS + 1)
+        self.assertEqual(len(self.read()["notices"][0]["errors"]), output.MAX_NOTICE_ERRORS + 1)
 
 
 class RefusedFoldersTest(StateTestCase):
@@ -331,7 +341,7 @@ class CardsTest(StateTestCase):
 
     def test_should_quote_the_workspace_in_the_host_command(self):
         self.panel = state.Panel(str(self.state.folder), "/tmp/a b;$(x)", host_run="cd {workspace} && {script}",
-                                 read_board=None, read_addons=None)
+                                 units=())
         self.put_card("card-host-run", script="run.sh")
         self.assertEqual(self.only_card()["host_command"], "cd '/tmp/a b;$(x)' && run.sh")
 
@@ -578,14 +588,18 @@ class WorkspaceTest(StateTestCase):
     def test_should_give_the_readers_an_open_workspace_folder(self):
         (self.state.workspace / "marker").touch()
         seen = []
-        self.panel = self.new_panel(read_board=lambda folder, now: seen.append((os.listdir(folder), now)) or BOARD)
+
+        def read(context):
+            seen.append((os.listdir(context.workspace), context.now))
+            return BOARD, []
+        self.panel = self.new_panel(units=(conveyor(read),))
         self.read()
         self.assertEqual(seen, [(["marker"], NOW)])
 
     def test_should_show_the_cards_when_the_board_cannot_be_read(self):
-        def fail(folder, now):
+        def fail(context):
             raise RuntimeError(SECRET)
-        self.panel = self.new_panel(read_board=fail)
+        self.panel = self.new_panel(units=(conveyor(fail),))
         self.put_card()
         with contextlib.redirect_stderr(io.StringIO()):
             read = self.read()
@@ -623,24 +637,29 @@ class EncodeStateTest(StateTestCase):
         self.assertIn(quiet.start, [entry["start"] for entry in kept["cards"]])
 
     def test_should_drop_a_board_that_is_too_large_and_keep_the_cards(self):
-        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * 5000]})
+        self.panel = self.new_panel(units=(conveyor(lambda context: ({**BOARD, "stations": ["x" * 5000]}, []), 4000),))
         self.put_card()
-        kept = json.loads(state.encode_state(self.read(), most_board_bytes=4000))
+        kept = json.loads(state.encode_state(self.read()))
         self.assertEqual((len(kept["cards"]), kept["notices"][-1]["file"]), (1, "docs"))
 
     def test_should_drop_a_board_over_512_kib(self):
-        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * (512 * 1024)]})
+        over = {**BOARD, "stations": ["x" * (512 * 1024)]}
+        self.panel = self.new_panel(units=(dataclasses.replace(UNITS[0], read=lambda context: (over, [])),))
         kept = json.loads(state.encode_state(self.read()))
-        self.assertEqual(kept["board"]["stations"][0], {"id": "plan", "items": []})
+        self.assertEqual(kept["units"]["conveyor"],
+                         {"data": None, "read_at": "2026-12-24T12:30:00Z", "problem": "too-big"})
 
     def test_should_drop_the_board_reader_s_items_before_the_panel_drops_the_board(self):
-        self.assertLess(board.MOST_BOARD_BYTES, state.MAX_BOARD_BYTES)
+        self.assertLess(board.MOST_BOARD_BYTES, UNITS[0].most_bytes)
+
+    def test_should_leave_half_of_the_state_to_the_cards(self):
+        self.assertLessEqual(MOST_UNITS_BYTES, state.MAX_STATE_BYTES // 2)
 
     def large_state(self):
         """A state whose recent cards, board and add-ons of the workspace are each 5000 bytes."""
-        addons = [{"source": "panel", "id": "inbox"}, {"source": "workspace", "id": "x" * 5000}]
-        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * 5000]},
-                                    read_addons=lambda folder, switches: (addons, []))
+        entries = [{"source": "panel", "id": "inbox"}, {"source": "workspace", "id": "x" * 5000}]
+        large_board = {**BOARD, "stations": ["x" * 5000]}
+        self.panel = self.new_panel(units=(conveyor(lambda context: (large_board, [])), addons(entries)))
         self.put_card()
         return {**self.read(), "recent": ["x" * 5000]}
 
@@ -648,8 +667,8 @@ class EncodeStateTest(StateTestCase):
         encoded = state.encode_state(self.large_state(), most_bytes=4000)
         kept = json.loads(encoded)
         self.assertLessEqual(len(encoded), 4000)
-        self.assertEqual((kept["recent"], kept["board"]["stations"][0]["items"], kept["addons"]),
-                         ([], [], [{"source": "panel", "id": "inbox"}]))
+        cut = {"data": None, "read_at": "2026-12-24T12:30:00Z", "problem": "cut"}
+        self.assertEqual((kept["recent"], kept["units"]), ([], {"conveyor": cut, "addons": cut}))
         self.assertEqual([(notice["source"], notice["problem"]) for notice in kept["notices"]],
                          [("session", "cut"), ("workspace", "cut")])
 

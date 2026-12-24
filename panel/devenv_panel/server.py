@@ -18,11 +18,16 @@ import threading
 import time
 
 from devenv_panel import cards
-from devenv_panel.state import RequestRefused, encode_state, to_json, where_it_failed
+from devenv_panel.output import to_json, where_it_failed
+from devenv_panel.state import RequestRefused, encode_state
+from devenv_panel.units import UNITS, check_registry
 
 ADDRESS = "127.0.0.1"
 STATIC_FOLDER = Path(__file__).resolve().parent / "static"
 LANG_MARKER = b"__LANG__"
+# Each stands alone on a line of index.html, once.
+STYLES_MARKER = b"<!-- unit styles -->"
+SCRIPTS_MARKER = b"<!-- unit scripts -->"
 
 TOKEN_HEADER = "X-Devenv-Panel-Token"
 TOKEN_BYTES = 32
@@ -34,13 +39,15 @@ CONTENT_LENGTH_PATTERN = re.compile(r"[0-9]{1,8}")
 
 HTML = "text/html; charset=utf-8"
 JSON = "application/json; charset=utf-8"
-# The only files that can be served, by the path of the request.
-STATIC_FILES = {
+JAVASCRIPT = "text/javascript; charset=utf-8"
+CSS = "text/css; charset=utf-8"
+CORE_FILES = {
     "/": ("index.html", HTML),
-    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
-    "/static/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
-    "/static/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/static/ui.js": ("ui.js", JAVASCRIPT),
+    "/static/app.js": ("app.js", JAVASCRIPT),
+    "/static/theme.js": ("theme.js", JAVASCRIPT),
+    "/static/strings.js": ("strings.js", JAVASCRIPT),
+    "/static/style.css": ("style.css", CSS),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
     "/static/icon-waiting.svg": ("icon-waiting.svg", "image/svg+xml"),
 }
@@ -66,10 +73,71 @@ def new_token():
     return secrets.token_urlsafe(TOKEN_BYTES)
 
 
+def static_files(registry):
+    """The only files that can be served: {path of the request: (name in the static folder, content type)}."""
+    check_registry(registry)
+    files = dict(CORE_FILES)
+    for unit in registry:
+        files[f"/static/units/{unit.script}"] = (f"units/{unit.script}", JAVASCRIPT)
+        if unit.style:
+            files[f"/static/units/{unit.style}"] = (f"units/{unit.style}", CSS)
+    return files
+
+
+class PageFiles:
+    """The files of the page in `folder`, with the units of `registry`. Raises ValueError when they are not complete."""
+
+    def __init__(self, folder, registry, lang):
+        self.folder = Path(folder)
+        self._registry = registry
+        self._lang = lang
+        self._files = static_files(registry)
+        for path in self._files:
+            self._check(path)
+
+    def __contains__(self, path):
+        return path in self._files
+
+    def read(self, path):
+        """(content type, content) for the path of a request, which must be `in` this object."""
+        name, content_type = self._files[path]
+        content = (self.folder / name).read_bytes()
+        return content_type, self._filled(content) if content_type == HTML else content
+
+    def _check(self, path):
+        file = self.folder / self._files[path][0]
+        try:
+            if file.is_file():
+                self.read(path)
+                return
+        except OSError:
+            pass
+        raise ValueError(f"a file of the page is missing or cannot be read: {file}")
+
+    def _filled(self, page):
+        styles = [f'<link rel="stylesheet" href="/static/units/{unit.style}">' for unit in self._registry
+                  if unit.style]
+        scripts = [f'<script src="/static/units/{unit.script}" defer></script>' for unit in self._registry]
+        page = _with_lines(page, STYLES_MARKER, styles)
+        page = _with_lines(page, SCRIPTS_MARKER, scripts)
+        return page.replace(LANG_MARKER, self._lang.encode("ascii"))
+
+
+def _with_lines(page, marker, lines):
+    """The page with `lines` in the place of the marker line."""
+    page_lines = page.split(b"\n")
+    places = [index for index, line in enumerate(page_lines) if line.strip() == marker]
+    if len(places) != 1:
+        raise ValueError(f"index.html must hold the line {marker.decode('ascii')} once")
+    page_lines[places[0]:places[0] + 1] = [line.encode("ascii") for line in lines]
+    return b"\n".join(page_lines)
+
+
 class PanelServer(ThreadingHTTPServer):
     """Every connection has a thread of its own: a browser keeps spare connections open, and with one thread a
-    connection that sends nothing held every other request until its time was over. The panel itself still does
-    one thing at a time (`one_at_a_time`), so two writes cannot mix. `port` 0 takes a free one.
+    connection that sends nothing held every other request until its time was over. The panel's own folder is still
+    read and written by one request at a time (`one_at_a_time`), so two writes cannot mix; the units are read
+    outside that lock. `port` 0 takes a free one. Raises ValueError for a page that is not complete.
     """
 
     # Another panel on the same port must fail, not share it.
@@ -79,11 +147,11 @@ class PanelServer(ThreadingHTTPServer):
     # With the default of 5, connections that come at the same time wait a second for their turn.
     request_queue_size = MAX_CONNECTIONS
 
-    def __init__(self, panel, token, port, static_folder=STATIC_FOLDER, connection_seconds=CONNECTION_SECONDS,
-                 max_connections=MAX_CONNECTIONS):
+    def __init__(self, panel, token, port, *, registry=UNITS, static_folder=STATIC_FOLDER,
+                 connection_seconds=CONNECTION_SECONDS, max_connections=MAX_CONNECTIONS):
         self.panel = panel
         self.token = token
-        self.static_folder = static_folder
+        self.page_files = PageFiles(static_folder, registry, panel.lang)
         self.connection_seconds = connection_seconds
         self.one_at_a_time = threading.Lock()
         self._free_connections = threading.BoundedSemaphore(max_connections)
@@ -165,11 +233,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_method("GET")
         self._check_sender()
         if self.path == "/api/state":
-            with self.server.one_at_a_time:
-                return JSON, encode_state(self.server.panel.read_state())
-        if self.path in STATIC_FILES:
-            return self._static_file(*STATIC_FILES[self.path])
+            return JSON, self._state()
+        if self.path in self.server.page_files:
+            return self._page_file()
         raise RequestRefused("not-found")
+
+    def _state(self):
+        panel = self.server.panel
+        with self.server.one_at_a_time:
+            core = panel.read_core()
+        # Without the lock: a unit that takes long must not keep an answer of the owner waiting.
+        return encode_state(panel.with_units(core))
 
     def _post(self):
         self._check_method("POST")
@@ -185,7 +259,7 @@ class _Handler(BaseHTTPRequestHandler):
         return JSON, to_json({"ok": True})
 
     def _check_method(self, method):
-        allowed = "GET" if self.path in STATIC_FILES else API_METHODS.get(self.path, method)
+        allowed = "GET" if self.path in self.server.page_files else API_METHODS.get(self.path, method)
         if method != allowed:
             raise RequestRefused("method-not-allowed")
 
@@ -215,14 +289,11 @@ class _Handler(BaseHTTPRequestHandler):
             raise RequestRefused("bad-request")
         return request
 
-    def _static_file(self, name, content_type):
+    def _page_file(self):
         try:
-            content = (self.server.static_folder / name).read_bytes()
+            return self.server.page_files.read(self.path)
         except FileNotFoundError:
             raise RequestRefused("not-found") from None
-        if content_type == HTML:
-            content = content.replace(LANG_MARKER, self.server.panel.lang.encode("ascii"))
-        return content_type, content
 
     def _send_refusal(self, code):
         self._send(STATUS_BY_CODE[code], JSON, to_json({"error": code}))

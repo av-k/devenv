@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -18,13 +19,15 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
 from devenv_panel import cards, server, state  # noqa: E402
-from panel_demo_state import PANEL, SLUG, FakeState  # noqa: E402
+from devenv_panel.units import UNITS, Unit  # noqa: E402
+from panel_demo_state import PANEL, SLUG, FakeState, write_page_files  # noqa: E402
 import panel_page_stub  # noqa: E402
 
 EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
@@ -33,10 +36,16 @@ TOKEN = "the-token-of-this-test"
 CLIENT_SECONDS = 20
 REFUSAL_SECONDS = 10
 SHORT_CONNECTION_SECONDS = 0.5
+# For what must come at once. A test that waits for another thread fails after it and does not hang.
+WAIT_SECONDS = 3
 BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
          "stations": []}
 INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
          "switch": {"id": "inbox", "on": True}, "warnings": []}
+FAKE_UNITS = (
+    Unit(id="conveyor", script="conveyor.js", read=lambda context: (BOARD, []), most_bytes=1024),
+    Unit(id="addons", script="addons.js", read=lambda context: ([INBOX], []), most_bytes=1024),
+)
 FIXED_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -62,6 +71,7 @@ def shape(value):
 
 
 class ServerTestCase(unittest.TestCase):
+    client_seconds = CLIENT_SECONDS
     connection_seconds = server.CONNECTION_SECONDS
     max_connections = server.MAX_CONNECTIONS
 
@@ -71,10 +81,7 @@ class ServerTestCase(unittest.TestCase):
         self.state = FakeState(folder.name)
         self.addCleanup(self.state.close)
         self.session = self.state.start_session()
-        static = Path(folder.name) / "static"
-        static.mkdir()
-        (static / "index.html").write_text('<html lang="__LANG__">')
-        (static / "app.js").write_text("// app")
+        static = write_page_files(Path(folder.name) / "static", UNITS)
         self.server = server.PanelServer(self.new_panel(), TOKEN, 0, static_folder=static,
                                          connection_seconds=self.connection_seconds,
                                          max_connections=self.max_connections)
@@ -86,9 +93,7 @@ class ServerTestCase(unittest.TestCase):
         self.address = f"127.0.0.1:{self.server.server_port}"
 
     def new_panel(self):
-        return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru",
-                           read_board=lambda folder, now: BOARD,
-                           read_addons=lambda folder, switches: ([INBOX], []))
+        return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru", units=FAKE_UNITS)
 
     def request(self, method, path, body=None, **headers):
         """Sends the headers of the page, changed by `headers` (with - for _): None leaves one out, a list repeats it.
@@ -98,7 +103,7 @@ class ServerTestCase(unittest.TestCase):
             sent.update({"Origin": f"http://{self.address}", "Content-Type": "application/json",
                          "Content-Length": str(len(body or b""))})
         sent.update({name.replace("_", "-"): value for name, value in headers.items()})
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=CLIENT_SECONDS)
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=self.client_seconds)
         with contextlib.closing(connection):
             connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
             for name, value in sent.items():
@@ -233,10 +238,11 @@ class AnswersTest(ServerTestCase):
         self.assertEqual(self.post("/api/other", {})[0], 404)
 
     def test_should_give_404_for_a_page_file_that_is_missing(self):
+        (self.server.page_files.folder / "style.css").unlink()
         self.assertEqual(self.request("GET", "/static/style.css")[0], 404)
 
     def test_should_put_the_language_into_the_page(self):
-        self.assertEqual(self.request("GET", "/")[2], b'<html lang="ru">')
+        self.assertTrue(self.request("GET", "/")[2].startswith(b'<html lang="ru">\n'))
 
     def test_should_send_a_script_with_its_content_type(self):
         headers = self.request("GET", "/static/app.js")[1]
@@ -254,21 +260,34 @@ class AnswersTest(ServerTestCase):
         self.assertEqual((headers["Server"], headers["Date"]), (None, None))
 
     def test_should_send_the_icon_of_a_waiting_question(self):
-        (self.server.static_folder / "icon-waiting.svg").write_text("<svg/>")
+        (self.server.page_files.folder / "icon-waiting.svg").write_text("<svg/>")
         status, headers, body = self.request("GET", "/static/icon-waiting.svg")
         self.assertEqual((status, headers["Content-Type"], body), (200, "image/svg+xml", b"<svg/>"))
 
     def test_should_serve_the_same_page_files_in_the_stand_in(self):
-        self.assertEqual(panel_page_stub.STATIC_FILES, server.STATIC_FILES)
+        stub = panel_page_stub.make_server(0, "ru", static_folder=self.server.page_files.folder)
+        self.addCleanup(stub.server_close)
+        thread = threading.Thread(target=stub.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, WAIT_SECONDS)
+        self.addCleanup(stub.shutdown)
+        for path in server.static_files(UNITS):
+            with self.subTest(path=path):
+                _, headers, body = self.request("GET", path)
+                connection = http.client.HTTPConnection("127.0.0.1", stub.server_port, timeout=CLIENT_SECONDS)
+                with contextlib.closing(connection):
+                    connection.request("GET", path)
+                    response = connection.getresponse()
+                    self.assertEqual((response.status, response.headers["Content-Type"], response.read()),
+                                     (200, headers["Content-Type"], body))
 
     def test_should_have_every_file_of_the_page_in_its_folder(self):
-        missing = [name for name, _ in server.STATIC_FILES.values() if not (server.STATIC_FOLDER / name).is_file()]
-        self.assertEqual(missing, [])
+        server.PageFiles(server.STATIC_FOLDER, UNITS, "en")
 
     def test_should_load_every_file_of_the_page_that_the_html_names(self):
         html = (server.STATIC_FOLDER / "index.html").read_text()
         named = set(re.findall(r'(?:src|href)="([^"]+)"', html))
-        self.assertEqual(named - set(server.STATIC_FILES), set())
+        self.assertEqual(named - set(server.static_files(UNITS)), set())
 
     def test_should_never_send_a_cors_header(self):
         headers = self.request("OPTIONS", "/api/state", Origin="http://evil.example",
@@ -278,7 +297,7 @@ class AnswersTest(ServerTestCase):
     def test_should_give_a_failure_as_500_without_its_text(self):
         def fail():
             raise RuntimeError("SECRET")
-        self.server.panel.read_state = fail
+        self.server.panel.read_core = fail
         log = io.StringIO()
         with contextlib.redirect_stderr(log):
             status, _, body = self.request("GET", "/api/state")
@@ -366,22 +385,117 @@ class SlowClientTest(ServerTestCase):
         self.assertLess(time.monotonic() - started, server.CONNECTION_SECONDS / 2)
 
     def test_should_answer_one_request_of_the_api_at_a_time(self):
-        read_state = self.server.panel.read_state
+        read_core = self.server.panel.read_core
         inside, most_inside = [], []
 
-        def slow_read_state():
+        def slow_read_core():
             inside.append(1)
             most_inside.append(len(inside))
             time.sleep(0.2)
             inside.pop()
-            return read_state()
-        self.server.panel.read_state = slow_read_state
+            return read_core()
+        self.server.panel.read_core = slow_read_core
         clients = [threading.Thread(target=self.read_state) for _ in range(3)]
         for client in clients:
             client.start()
         for client in clients:
             client.join()
         self.assertEqual(most_inside, [1, 1, 1])
+
+
+class SlowUnitTest(ServerTestCase):
+    client_seconds = WAIT_SECONDS
+
+    def new_panel(self):
+        self.read_started, self.may_end = threading.Event(), threading.Event()
+
+        def read(context):
+            self.read_started.set()
+            self.may_end.wait(CLIENT_SECONDS)
+            return BOARD, []
+        self.addCleanup(self.may_end.set)
+        return state.Panel(str(self.state.folder), str(self.state.workspace),
+                           units=(Unit(id="conveyor", script="conveyor.js", read=read, most_bytes=1024),))
+
+    def wait_for_the_unit(self):
+        # Its client gives up when the test fails: no news then.
+        with contextlib.suppress(socket.timeout):
+            self.read_state()
+
+    def test_should_take_an_answer_and_show_the_cards_while_a_unit_is_read(self):
+        request = self.put_card()
+        waiting = threading.Thread(target=self.wait_for_the_unit, daemon=True)
+        waiting.start()
+        self.addCleanup(waiting.join, WAIT_SECONDS)
+        self.addCleanup(self.may_end.set)
+        self.assertTrue(self.read_started.wait(WAIT_SECONDS), "no request reads the unit")
+        try:
+            self.assertEqual(self.post("/api/answer", {**request, "choice": 1}), (200, {"ok": True}))
+            read = self.read_state()
+        except socket.timeout:
+            self.fail("a request waits for the read of the unit")
+        self.assertFalse(self.may_end.is_set())
+        self.assertEqual((read["cards"][0]["state"], read["units"]["conveyor"]["problem"]), ("sent", "not-read"))
+
+
+class PageFilesTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = write_page_files(Path(folder.name) / "static", UNITS)
+        self.page = self.folder / "index.html"
+
+    def read_page(self):
+        return server.PageFiles(self.folder, UNITS, "en").read("/")[1].decode()
+
+    def test_should_put_the_files_of_the_units_in_the_place_of_the_markers(self):
+        self.page.write_text("<head>\n<!-- unit styles -->\n<b>\n  <!-- unit scripts -->\n</head>\n")
+        self.assertEqual(self.read_page(), """\
+<head>
+<link rel="stylesheet" href="/static/units/conveyor.css">
+<link rel="stylesheet" href="/static/units/addons.css">
+<link rel="stylesheet" href="/static/units/help.css">
+<b>
+<script src="/static/units/conveyor.js" defer></script>
+<script src="/static/units/addons.js" defer></script>
+<script src="/static/units/help.js" defer></script>
+</head>
+""")
+
+    def test_should_refuse_a_page_without_each_marker_alone_on_one_line(self):
+        for page in ("<!-- unit styles -->\n", "<!-- unit scripts -->\n", "<!-- unit styles --><!-- unit scripts -->",
+                     "<!-- unit styles -->\n" * 2 + "<!-- unit scripts -->\n"):
+            with self.subTest(page=page), self.assertRaisesRegex(ValueError, "index.html must hold the line"):
+                self.page.write_text(page)
+                self.read_page()
+
+    def test_should_refuse_a_folder_without_a_file_of_the_core(self):
+        (self.folder / "ui.js").unlink()
+        with self.assertRaisesRegex(ValueError, "missing or cannot be read: .*/static/ui.js"):
+            self.read_page()
+
+    def test_should_refuse_a_file_that_cannot_be_read(self):
+        read_bytes = Path.read_bytes
+
+        def fail_for_one(path):
+            if path.name == "help.css":
+                raise PermissionError
+            return read_bytes(path)
+        with mock.patch.object(Path, "read_bytes", fail_for_one), \
+                self.assertRaisesRegex(ValueError, "missing or cannot be read: .*/static/units/help.css"):
+            self.read_page()
+
+    def test_should_give_the_paths_and_types_of_the_core_and_the_units(self):
+        files = server.static_files((Unit(id="reports", script="reports.js", style="look.css"),
+                                     Unit(id="help", script="help.js")))
+        self.assertEqual({path: files[path] for path in files.keys() - server.CORE_FILES.keys()}, {
+            "/static/units/reports.js": ("units/reports.js", "text/javascript; charset=utf-8"),
+            "/static/units/look.css": ("units/look.css", "text/css; charset=utf-8"),
+            "/static/units/help.js": ("units/help.js", "text/javascript; charset=utf-8")})
+
+    def test_should_refuse_a_table_for_a_name_that_breaks_the_rule(self):
+        with self.assertRaisesRegex(ValueError, "script"):
+            server.static_files((Unit(id="reports", script="../app.js"),))
 
 
 class ConnectionLimitTest(ServerTestCase):
@@ -447,11 +561,22 @@ class ProgramTest(unittest.TestCase):
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
         self.state = self.root / "state"
+        self.program = self.copy_of_the_program()
+
+    def copy_of_the_program(self):
+        """The real program beside small stand-ins for the files of the page."""
+        folder = self.root / "panel"
+        (folder / "devenv_panel").mkdir(parents=True)
+        shutil.copy(PANEL, folder)
+        for module in (PANEL.parent / "devenv_panel").glob("*.py"):
+            shutil.copy(module, folder / "devenv_panel")
+        write_page_files(folder / "devenv_panel" / "static", UNITS)
+        return folder / PANEL.name
 
     def command(self, **options):
         given = {"workspace": self.workspace, "state": self.state, "slug": SLUG, "port": 0, **options}
         arguments = [f"--{name.replace('_', '-')}={value}" for name, value in given.items()]
-        return [sys.executable, "-I", str(PANEL), *arguments]
+        return [sys.executable, "-I", str(self.program), *arguments]
 
     def start(self, **options):
         """Returns the process, and the address and the token of its first line."""
@@ -558,6 +683,15 @@ class ProgramTest(unittest.TestCase):
     def test_should_refuse_a_port_that_is_taken(self):
         with socket.create_server(("127.0.0.1", 0)) as taken:
             self.assert_refused("cannot listen on port", port=taken.getsockname()[1])
+
+    def test_should_refuse_to_start_without_a_file_of_a_unit(self):
+        (self.program.parent / "devenv_panel" / "static" / "units" / "conveyor.js").unlink()
+        self.assert_refused("static/units/conveyor.js")
+
+    def test_should_refuse_to_start_with_units_that_cannot_stand_together(self):
+        with open(self.program.parent / "devenv_panel" / "units.py", "a") as module:
+            module.write("\nUNITS += UNITS[:1]\n")
+        self.assert_refused("two units have the id 'conveyor'")
 
     def capabilities_file(self):
         return self.state / SLUG / "settings" / "capabilities.json"

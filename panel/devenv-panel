@@ -155,12 +155,14 @@ def make_private_folder(path):
 
 
 def listen(state, folder, workspace, options):
-    from devenv_panel import addons, board, safe_read, server
+    from devenv_panel import safe_read, server, units
 
-    panel = state.Panel(folder, workspace, read_board=board.read_board, read_addons=addons.read_addons,
-                        lang=options.lang, host_run=options.host_run)
     try:
-        made = server.PanelServer(panel, server.new_token(), options.port)
+        units.check_registry(units.UNITS)
+        panel = state.Panel(folder, workspace, units=units.UNITS, lang=options.lang, host_run=options.host_run)
+        made = server.PanelServer(panel, server.new_token(), options.port, registry=units.UNITS)
+    except ValueError as error:
+        raise CannotStart(f"the panel itself is not complete: {error}") from None
     except OSError as error:
         raise CannotStart(f"cannot listen on port {options.port}: {error.strerror}") from None
     # Only with the port: when an older panel holds it, the file must not speak for this one.
