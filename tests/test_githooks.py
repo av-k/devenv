@@ -263,8 +263,10 @@ class DispatchTests(unittest.TestCase):
         # Names that a script would like to use for itself must reach the hook as they are.
         exported = dict.fromkeys(("name", "check", "own", "entry", "others", "caller", "parent"), "callers")
 
+        # git gives a hook the author date of its commit. The two commits can fall into two seconds, so both
+        # get the same date from the caller.
         def environment(**variables):
-            variables.update(exported)
+            variables.update(exported, GIT_AUTHOR_DATE="@1700000000 +0000")
             self.assertEqual(self.run_in(self.repo, "git", "commit", "-q", "-m", "two", "--", "file",
                                          **variables).returncode, 0)
             self.git("reset", "-q", "--soft", "HEAD~1", GIT_CONFIG_PARAMETERS="")
