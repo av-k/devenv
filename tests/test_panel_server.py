@@ -220,6 +220,9 @@ class RequestFormTest(ServerTestCase):
 
 
 class AnswersTest(ServerTestCase):
+    def test_should_let_as_many_connections_wait_as_it_serves(self):
+        self.assertEqual(self.server.request_queue_size, server.MAX_CONNECTIONS)
+
     def test_should_give_404_for_a_path_outside_the_table(self):
         for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/", "/static/x.js", "/index.html",
                      "/api/other", "/?x=1", "/../../etc/passwd", "http://evil.example/"):

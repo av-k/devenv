@@ -12,7 +12,6 @@ import hashlib
 import json
 import math
 import re
-import unicodedata
 
 FORMAT_VERSION = 1
 MAX_FILE_BYTES = 64 * 1024
@@ -47,6 +46,10 @@ MAX_ANSWER_TEXT_CHARS = 2000
 DIRECTION_MARKS = frozenset(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
 # Cc: control characters. Cs: half of a surrogate pair, which cannot be written as UTF-8.
 FORBIDDEN_CATEGORIES = ("Cc", "Cs")
+# The same two sets as classes of characters, without and with the line feed: a loop in Python over a long text
+# costs too much when the page asks again every few seconds.
+FORBIDDEN_IN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
+FORBIDDEN_IN_LINES = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
 
 KINDS = ("choice", "confirm", "text", "host-run", "stop", "note")
 ANSWERABLE_KINDS = ("choice", "confirm", "text", "note")
@@ -218,9 +221,10 @@ class _Fields:
         if key not in self.data:
             return None
         value = self.data[key]
+        forbidden = FORBIDDEN_IN_LINES if line_feeds else FORBIDDEN_IN_TEXT
         if not isinstance(value, str):
             self.fail(key, "must be a text")
-        elif any(_is_forbidden(character, line_feeds) for character in value):
+        elif forbidden.search(value):
             self.fail(key, "holds a control character or a direction mark")
         elif not 1 <= len(value.strip()) <= limit:
             self.fail(key, f"must be 1 to {limit} characters")
@@ -341,12 +345,6 @@ def _is_deeper_than(data, limit):
 
 def _key_name(key):
     return key if KEY_NAME_PATTERN.fullmatch(key) else "(a key with an unusual name)"
-
-
-def _is_forbidden(character, line_feeds):
-    if character == "\n" and line_feeds:
-        return False
-    return character in DIRECTION_MARKS or unicodedata.category(character) in FORBIDDEN_CATEGORIES
 
 
 def _is_number_of(value, options):

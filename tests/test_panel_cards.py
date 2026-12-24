@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import unicodedata
 import unittest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -214,6 +215,19 @@ class ValidFileTests(unittest.TestCase):
 
     def test_should_accept_a_line_feed_in_the_question(self):
         self.assertIn("\n", valid_card("text")["question"])
+
+
+class CharacterRuleTests(unittest.TestCase):
+    def test_should_forbid_exactly_the_characters_of_the_rule(self):
+        every = "".join(map(chr, range(sys.maxunicode + 1)))
+        rule = {character for character in every if character in cards.DIRECTION_MARKS
+                or unicodedata.category(character) in cards.FORBIDDEN_CATEGORIES}
+        self.assertEqual(set(cards.FORBIDDEN_IN_TEXT.findall(every)), rule)
+        self.assertEqual(set(cards.FORBIDDEN_IN_LINES.findall(every)), rule - {"\n"})
+
+    def test_should_refuse_a_very_long_title(self):
+        _, errors = cards.validate_card(changed_card("note", title="x" * 64000))
+        self.assertEqual(errors, [f"title: must be 1 to {cards.MAX_TITLE_CHARS} characters"])
 
 
 class InvalidFileTests(unittest.TestCase):

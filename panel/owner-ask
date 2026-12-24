@@ -8,10 +8,12 @@ session can only read. The formats and their limits are in devenv_panel/cards.py
 import argparse
 import contextlib
 import datetime
+import errno
 import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import sys
 import tempfile
 import time
@@ -127,10 +129,16 @@ class Panel:
         return len(list(self.cards.glob("*.json")))
 
     def load_card(self, card_id):
-        """(card, digest) of the file, (None, digest) when it is not a valid card, None when there is none."""
+        """(card, digest) of the file, (None, digest) when it is not a valid card, None when there is none.
+
+        A file that cannot be read is not a valid card, and has no digest.
+        """
         if not cards.CARD_ID_PATTERN.fullmatch(card_id):
             return None
-        raw = read_bytes(self.card_path(card_id))
+        try:
+            raw = read_bytes(self.card_path(card_id))
+        except OSError:
+            return None, None
         if raw is None:
             return None
         card = None
@@ -143,7 +151,10 @@ class Panel:
 
     def find_answer(self, card, digest):
         """(answer, False) for an answer that fits, (None, True) for one that does not, else (None, False)."""
-        raw = read_bytes(self.answer_path(card["id"]))
+        try:
+            raw = read_bytes(self.answer_path(card["id"]))
+        except OSError:
+            return None, True
         if raw is None:
             return None, False
         data, errors = cards.parse_json_object(raw)
@@ -152,6 +163,21 @@ class Panel:
         if errors or answer["card_sha256"] != digest:
             return None, True
         return answer, False
+
+    def closing_note(self, card_id):
+        """The note about a closed card, or None when there is none that can be used."""
+        if not cards.CARD_ID_PATTERN.fullmatch(card_id):
+            return None
+        try:
+            raw = read_bytes(self.done / f"{card_id}.json")
+        except OSError:
+            return None
+        if raw is None:
+            return None
+        data, errors = cards.parse_json_object(raw)
+        if not errors:
+            note, errors = cards.validate_closing_note(data)
+        return None if errors or note["card"] != card_id else note
 
     def make_folders(self):
         """The session can remove them: they are in the folder it can write."""
@@ -306,7 +332,7 @@ def wait(panel, options):
     while True:
         found = panel.load_card(options.id)
         if found is None:
-            warn(f"card {options.id} is gone")
+            warn(gone_card_line(options.id, panel.closing_note(options.id)))
             return EXIT_NO_CARD
         card, digest = found
         if card is None:
@@ -319,6 +345,16 @@ def wait(panel, options):
             print(f"No answer in time. Card {options.id} stays open.")
             return EXIT_NO_ANSWER
         time.sleep(min(poll, left))
+
+
+def gone_card_line(card_id, note):
+    """Why `wait` has no card, as far as the closing note says. It is what was written: a session can write one."""
+    if note is None:
+        return f"card {card_id} is gone"
+    line = f"card {card_id} was closed at {note['closed']} with the reason {note['reason']}"
+    if note["reason"] == "taken":
+        line += ": an owner-ask wait or check of this session normally writes that after it printed the answer"
+    return line
 
 
 def check(panel, options):
@@ -409,7 +445,9 @@ def poll_seconds():
 def read_card_input(file):
     if file is None:
         return sys.stdin.buffer.read(cards.MAX_FILE_BYTES + 1)
-    return read_up_to_the_limit(file)
+    # A plain read, unlike in the panel's folders: the caller names this file, and it may be a pipe.
+    with open(file, "rb") as stream:
+        return stream.read(cards.MAX_FILE_BYTES + 1)
 
 
 def read_bytes(path):
@@ -421,9 +459,18 @@ def read_bytes(path):
 
 
 def read_up_to_the_limit(path):
-    """One byte over the limit is enough for the parser to refuse the file."""
-    with open(path, "rb") as stream:
-        return stream.read(cards.MAX_FILE_BYTES + 1)
+    """One byte over the limit is enough for the parser to refuse the file.
+
+    Only a regular file is read, and anything else is an OSError: a FIFO would keep the program waiting for ever.
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        with open(descriptor, "rb", closefd=False) as stream:
+            return stream.read(cards.MAX_FILE_BYTES + 1)
+    finally:
+        os.close(descriptor)
 
 
 def write_json(path, value):

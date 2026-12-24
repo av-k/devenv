@@ -76,6 +76,8 @@ class PanelServer(ThreadingHTTPServer):
     allow_reuse_port = False
     # A thread that waits for a slow client must not keep the program from ending.
     daemon_threads = True
+    # With the default of 5, connections that come at the same time wait a second for their turn.
+    request_queue_size = MAX_CONNECTIONS
 
     def __init__(self, panel, token, port, static_folder=STATIC_FOLDER, connection_seconds=CONNECTION_SECONDS,
                  max_connections=MAX_CONNECTIONS):

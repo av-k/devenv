@@ -20,6 +20,8 @@ CARD_ID = "q-20261224T120512Z-3fa9c1d2"
 OTHER_ID = "q-20261224T120600Z-00000002"
 POLL_SECONDS = "0.05"
 PROCESS_TIMEOUT_SECONDS = 30
+# For a command that meets a FIFO: one that opens it to read waits for ever.
+FIFO_TIMEOUT_SECONDS = 10
 # What owner-ask reads to name the agent. The tests can run inside a tool that sets them.
 AGENT_VARIABLES = ("DEVENV_ASKED_BY", "CODEX_THREAD_ID", "CLAUDECODE")
 
@@ -51,9 +53,9 @@ class PanelTestCase(unittest.TestCase):
     def command(self, *arguments, panel=None):
         return [sys.executable, "-I", str(OWNER_ASK), *arguments, "--panel-dir", str(panel or self.panel)]
 
-    def ask(self, *arguments, stdin="", panel=None):
+    def ask(self, *arguments, stdin="", panel=None, timeout=PROCESS_TIMEOUT_SECONDS):
         return subprocess.run(self.command(*arguments, panel=panel), input=stdin, env=self.environment,
-                              capture_output=True, text=True, encoding="utf-8", timeout=PROCESS_TIMEOUT_SECONDS)
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
 
     def start(self, *arguments):
         process = subprocess.Popen(self.command(*arguments), env=self.environment, stdout=subprocess.PIPE,
@@ -129,6 +131,12 @@ class StatusTests(PanelTestCase):
                          (3, "owner-ask: the settings of the owner panel cannot be read; ask in the terminal.\n"))
 
 
+    def test_should_end_with_3_when_the_settings_file_is_a_fifo(self):
+        os.mkfifo(self.settings / "addons.json")
+        done = self.ask("status", timeout=FIFO_TIMEOUT_SECONDS)
+        self.assertEqual((done.returncode, "cannot be read" in done.stdout), (3, True), done.stderr)
+
+
 class SubmitTests(PanelTestCase):
     def submitted_id(self, **changes):
         done = self.ask("submit", stdin=self.fields(**changes))
@@ -154,6 +162,16 @@ class SubmitTests(PanelTestCase):
         source = self.panel / "card.json"
         source.write_text(self.fields())
         self.assertEqual(self.ask("submit", str(source)).returncode, 0)
+
+    def test_should_read_the_card_from_a_pipe_that_the_caller_names(self):
+        pipe = self.panel / "card.json"
+        os.mkfifo(pipe)
+        write = "import sys; open(sys.argv[1], 'w').write(sys.argv[2])"
+        writer = subprocess.Popen([sys.executable, "-I", "-c", write, str(pipe), self.fields()])
+        self.addCleanup(writer.wait)
+        self.addCleanup(writer.kill)
+        done = self.ask("submit", str(pipe), timeout=FIFO_TIMEOUT_SECONDS)
+        self.assertEqual((done.returncode, len(self.card_files())), (0, 1), done.stderr)
 
     def test_should_end_with_2_for_a_file_that_is_not_there(self):
         self.assertEqual(self.ask("submit", str(self.panel / "none.json")).returncode, 2)
@@ -288,6 +306,14 @@ class OlderPanelTests(SubmittedCardTestCase):
     def test_should_set_no_agent_without_the_file(self):
         self.assert_no_agent()
 
+    def test_should_submit_without_agent_when_the_file_is_a_fifo(self):
+        os.mkfifo(self.settings / "capabilities.json")
+        self.environment["CLAUDECODE"] = "1"
+        done = self.ask("submit", stdin=self.fields(), timeout=FIFO_TIMEOUT_SECONDS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        card = json.loads((self.cards / f"{done.stdout.splitlines()[0]}.json").read_bytes())
+        self.assertNotIn("agent", card)
+
     def test_should_drop_a_given_agent_with_one_line(self):
         card, errors = self.submitted({}, agent="agy")
         self.assertEqual(("agent" in card, errors), (False, self.DROPPED))
@@ -395,8 +421,49 @@ class WaitTests(PanelTestCase):
         done = self.wait("0")
         self.assertEqual((done.returncode, self.card_files()), (124, [f"{CARD_ID}.json"]))
 
+    def assert_gone(self, line):
+        done = self.wait()
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (5, "", f"owner-ask: {line}\n"))
+
     def test_should_end_with_5_for_a_card_that_is_not_there(self):
-        self.assertEqual(self.wait().returncode, 5)
+        self.assert_gone(f"card {CARD_ID} is gone")
+
+    def test_should_say_that_another_command_took_the_answer(self):
+        self.put_answer(self.put_card())
+        self.assertEqual(self.ask("check").returncode, 0)
+        self.assert_gone(f"card {CARD_ID} was closed at {self.closing_note()['closed']} with the reason taken: an "
+                         "owner-ask wait or check of this session normally writes that after it printed the answer")
+
+    def test_should_say_when_and_why_the_card_was_closed(self):
+        self.put_card()
+        self.assertEqual(self.ask("close", CARD_ID, "--reason", "withdrawn").returncode, 0)
+        self.assert_gone(f"card {CARD_ID} was closed at {self.closing_note()['closed']} with the reason withdrawn")
+
+    def test_should_only_say_gone_when_the_closing_note_is_not_valid(self):
+        note = {"format": 1, "card": CARD_ID, "closed": "2026-12-24T12:09:40Z", "reason": "taken"}
+        for content in ("{", json.dumps({**note, "reason": "lost"}), json.dumps({**note, "card": OTHER_ID})):
+            with self.subTest(content=content):
+                (self.done / f"{CARD_ID}.json").write_text(content)
+                self.assert_gone(f"card {CARD_ID} is gone")
+
+    def wait_past_a_fifo(self):
+        return self.ask("wait", CARD_ID, "--timeout", "0", timeout=FIFO_TIMEOUT_SECONDS)
+
+    def test_should_only_say_gone_when_the_closing_note_is_a_fifo(self):
+        os.mkfifo(self.done / f"{CARD_ID}.json")
+        done = self.wait_past_a_fifo()
+        self.assertEqual((done.returncode, done.stderr), (5, f"owner-ask: card {CARD_ID} is gone\n"))
+
+    def test_should_take_a_fifo_in_place_of_the_card_as_no_valid_card(self):
+        os.mkfifo(self.cards / f"{CARD_ID}.json")
+        done = self.wait_past_a_fifo()
+        self.assertEqual((done.returncode, "not a valid card" in done.stderr), (5, True), done.stderr)
+
+    def test_should_take_a_fifo_in_place_of_the_answer_as_one_that_does_not_fit(self):
+        self.put_card()
+        os.mkfifo(self.answers / f"{CARD_ID}.json")
+        done = self.wait_past_a_fifo()
+        self.assertEqual((done.returncode, "does not fit this card" in done.stderr), (124, True), done.stderr)
 
     def test_should_end_with_5_when_the_card_goes_while_it_waits(self):
         self.put_card()
