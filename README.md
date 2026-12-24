@@ -84,6 +84,7 @@ devenv agy
 devenv                 # shell with all three agent credential volumes
 devenv bash            # shell without agent credential volumes
 devenv panel           # answer the sessions' questions in a browser, see The owner panel
+devenv session-start   # may the directory's start program run? see A start program of the workspace
 ```
 
 First run of each agent prompts for login. Credentials are stored in Docker
@@ -108,6 +109,7 @@ reports the selection.
 | `--with NAME` | Run on top of the add-on in `addons/NAME`, for this run only. Repeatable; with `--build` or `--update`, builds it — see [Add-ons](#add-ons) |
 | `--host-port PORT` | Let the session reach this TCP port on the host, as `host.docker.internal`. Repeatable, for this run only — see [Reaching services on the host](#reaching-services-on-the-host) |
 | `--shared` | Start even if a session is already running in this directory, for this run only — see [Two sessions in one directory](#two-sessions-in-one-directory) |
+| `--no-session-start` | Do not run the start program of the directory, for this run only — see [A start program of the workspace](#a-start-program-of-the-workspace) |
 
 **devenv's flags go before the command.** The launcher reads flags until the
 first word that is not one, and everything from there on is the command run
@@ -634,6 +636,7 @@ or backquotes).
     settings/addons.json         the switches you set
     settings/capabilities.json   what this panel takes: card keys, reports
     owner/later.json             the cards you put off
+    owner/session-start          your permission for the start program
     sessions/<start>/            one per session start
       session                    name, agent, role and more
       alive.lock
@@ -740,7 +743,13 @@ session can write any report itself, also without running the tool. A report has
 one of the states `ok`, `warn`, `fail` and `running`, a time, and a summary of at
 most 200 characters. The panel shows the last report of each session that it
 lists: one that is connected, or one with a card that waits. The report of
-another session is not shown any more.
+another session is not shown any more. Under the reports, the row of a tool names
+the connected sessions that have no usable report for it. The line covers the
+sessions that the panel shows: those of the CLIs that the tool names in `agents`
+(of every CLI when it names none), and shell sessions. It is missing when all of
+these have reported, and when the panel cannot name them all. The line says only
+that no report is there: a session of an older image cannot send one, and two
+starts of one session name look the same.
 
 In one read the panel looks for at most 1000 files, one for each listed session
 and each tool with `status=session`. It takes at most 300 of them, of at most
@@ -933,6 +942,95 @@ To look at the page on demo data, run
 `python3 tests/panel_demo_state.py EMPTY_FOLDER` and then the command it prints.
 `python3 tests/panel_page_stub.py` serves the page alone on example data, for
 work on the page.
+
+---
+
+## A start program of the workspace
+
+A workspace can have one program that runs at the start of every session, for
+example a self-test that reports to the [owner panel](#the-owner-panel). It is
+the executable file `.agents/session-start` in the directory you launch from.
+**It is off until you allow it**, on the host, for each directory:
+
+```bash
+cd ~/projects/shop
+devenv session-start on       # allow it; prints what you allow
+devenv session-start          # or `status`: `on` or `off`, and the file with the permission
+devenv session-start off      # take the permission back
+devenv --no-session-start claude    # allowed, but not in this session
+```
+
+These commands need no Docker. `devenv -- session-start` runs a command of that
+name in the container instead. The image must have the helper for it: run
+`devenv --build` once, with the same `--with` flags if you use add-ons.
+
+### What you allow
+
+The program runs because you opened a session: before any agent, before any
+permission check of an agent, as the session's user, with the network and the
+credentials of that session. Every session of the directory can change the file,
+so **one session can leave code for all later sessions**, also for one with more
+access, such as a GitHub login. If you do not want that, leave it off.
+
+- The permission is for the path of the directory, not for the content of the
+  file. The file usually starts other files of the workspace, so a checksum of
+  it would promise more than it holds.
+- The permission is the file `owner/session-start` in the panel's
+  [state folder](#where-the-state-lives), with exactly two lines: `on` and the
+  full path of the directory. No session has it as a mount. It does not count
+  when it holds anything else, when the file, the state folder or a folder between
+  them is a symbolic link or belongs to another user, or when one of these folders
+  is open to others. `devenv session-start` then prints `off` and why.
+  Should two directories have the same project folder, by name and checksum, the
+  permission counts only for the one that it names.
+- `devenv session-start off` is for new sessions. It does not stop a session that
+  has already started, or what its start program left running.
+- **A session whose directory holds the state folder**, for example one started
+  in your home directory, can write any file there, this one too, also for
+  another directory. The launcher warns at such a start and gives that session no
+  start program.
+- `DEVENV_SESSION_START` tells the image about the permission. The launcher sets
+  it to `on` or `off` at every start: a variable of that name in your shell, in
+  `.env.local` or in the image of an add-on has no effect. `DEVENV_PANEL=off` does not turn the start program off.
+
+### How it runs
+
+The program runs once, before the session's command, after the egress filter is
+in place. The command starts when it has ended.
+
+- It must be a regular file with an execute bit, and it needs a `#!` line.
+  Neither the file nor `.agents` may be a symbolic link. Otherwise nothing runs,
+  and nothing is said. These checks keep the run inside the files of the
+  workspace; they do not say that the content is good. They hold at the moment the
+  helper looks: a session that changes the file at that moment is not stopped by
+  them.
+- It starts in `/app` with the environment of the session, without a terminal,
+  and with `/dev/null` as input and output. Nothing it prints is shown.
+- It has 5 seconds for everything. The limit is for the program: a workspace
+  whose file system does not answer blocks the start, as it would block the
+  command. After the 5 seconds the program is killed with its process group. What
+  is left in the group when the program ends is killed as well. What it started
+  in a session of its own (`setsid`) can go on.
+- When it fails or takes too long, a session with a terminal prints one line that
+  points to the Add-ons tab. The program has to report there itself, see
+  [How a tool reads its switch and reports](#how-a-tool-reads-its-switch-and-reports).
+- The command starts whatever happened to the program. Only a stop signal
+  (`SIGTERM`, `SIGINT`, `SIGHUP`) while the program runs ends the session instead,
+  with 128 plus the number of the signal.
+- It never runs as root, and `docker exec` does not start it.
+
+With the permission, the command is started by the helper. A command that is not
+there still ends with 127, and one that cannot be executed with 126. A command
+file without a `#!` line is run by `sh`, as without the permission.
+
+### Its tests
+
+They need no Docker. The launcher's part is in `tests/test_panel_launcher.py`,
+the image's part here:
+
+```bash
+python3 tests/test_session_start.py
+```
 
 ---
 

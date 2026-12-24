@@ -1,4 +1,4 @@
-# The Dockerfile copies ten files and nothing else. Excluding everything
+# The Dockerfile copies eleven files and nothing else. Excluding everything
 # and allowing those back is deliberate: a blacklist would need updating every
 # time a file appears next to the launcher, and the one file that must never
 # reach the daemon - .env.local - would be one forgotten line away from being
@@ -8,6 +8,7 @@
 !entrypoint.sh
 !init-firewall.sh
 !agent-identity.sh
+!session-start
 !githooks/dispatch
 !panel/owner-ask
 !panel/panel-addon

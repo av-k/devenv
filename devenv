@@ -36,6 +36,7 @@ usage() {
 Usage: devenv [options] [command ...]
        devenv sessions
        devenv panel [--port N] [--lang CODE]
+       devenv session-start [status|on|off]
 
 Runs a command inside the sandbox with the current directory mounted at /app.
 With no command, opens a shell with all three agent credential volumes so you
@@ -52,6 +53,12 @@ the owner panel: the page where you answer their ask cards. It needs python3, no
 Docker. A session gets its panel folders unless DEVENV_PANEL=off. Use
 'devenv -- panel' to run a command named panel in the container.
 
+Run 'devenv session-start on' on the host, in the directory the sessions run in,
+to allow its start program: every new session of the directory then runs the file
+.agents/session-start before its command. It is off until you allow it. 'off'
+takes the permission back, 'status' shows it. Read the README before using it.
+Use 'devenv -- session-start' to run a command of that name in the container.
+
 Options:
   --build        Build the image, then exit.
   --update       Rebuild the agents at their latest versions, then exit.
@@ -66,6 +73,9 @@ Options:
                  host.docker.internal. Repeatable; for this run only.
   --shared       Start even if a session is already running in this
                  directory. For this run only.
+  --no-session-start
+                 Do not run the start program of the directory, also when it is
+                 allowed. For this run only.
   --role TEXT    Label this session for 'devenv sessions'.
   --with NAME    Add the add-on in addons/NAME on top of the image, for this
                  run only. Repeatable. With --build or --update, builds it.
@@ -214,6 +224,7 @@ ALLOWLIST="${DEVENV_ALLOWLIST_FILE:-${REPO_DIR}/allowlist.txt}"
 FIREWALL="on"
 NESTED="off"
 SHARED="off"
+START_PROGRAM="on"  # until --no-session-start; it runs only with the owner's permission
 ROLE=""
 ADDONS=()
 ACTION=""
@@ -674,15 +685,16 @@ panel_warn_if_held() {
     fi
 }
 
-# A directory, not a link to one, that only the current user can enter.
-panel_private_dir() {
-    local line why
+# Succeeds for a directory, not a link to one, that only the current user can
+# enter. For anything else it prints what is wrong with it.
+private_dir_fault() {
+    local line
     if [ -L "$1" ]; then
-        why="is a symbolic link"
+        printf 'is a symbolic link'
     elif [ ! -d "$1" ]; then
-        why="is not a directory and cannot be made"
+        printf 'is not a directory and cannot be made'
     elif [ ! -O "$1" ]; then
-        why="belongs to another user"
+        printf 'belongs to another user'
     else
         # `stat` differs between GNU and BSD. Characters 5 to 10 of `ls -ld` are
         # the rights of group and others; S and T there give no access.
@@ -690,9 +702,14 @@ panel_private_dir() {
         case "${line:4:6}" in
             --[-S]--[-T]) return 0 ;;
         esac
-        why="is open to group or others (chmod 700 it)"
+        printf 'is open to group or others (chmod 700 it)'
     fi
-    panel_off "state folder check: $1 ${why}."
+    return 1
+}
+
+panel_private_dir() {
+    local why
+    why="$(private_dir_fault "$1")" || panel_off "state folder check: $1 ${why}."
 }
 
 # One value of the `session` file: a tab or a line break becomes a space, every
@@ -825,12 +842,174 @@ setup_panel() {
     echo "devenv: owner panel: ${dir}" >&2
 }
 
-# Before the options: like 'sessions', 'panel' is a command of the launcher only
-# as the first word. It needs the settings above and no Docker.
-if [ "${1:-}" = panel ]; then
-    shift
-    run_panel "$@"
-fi
+# The start program of the workspace.
+#
+# The image can run the file .agents/session-start of the directory before the
+# session's command. Every session can change that file, so it runs only when the
+# owner allowed it here, on the host. The permission is a file in the owner's part
+# of the panel's state folder, which no session has as a mount. The image learns of
+# it through DEVENV_SESSION_START, which the launcher alone sets.
+
+# The permission file of ${WORKDIR}: <state folder>/<project slug>/owner/session-start.
+# Its content names the directory too: two directories can have one slug.
+session_start_file() {
+    local root
+    root="$(panel_state_root)" || return 1
+    case "${root}" in
+        /*) ;;
+        *)  root="${PWD}/${root}" ;;
+    esac
+    printf '%s/%s/owner/session-start' "${root}" "$(project_slug "${WORKDIR}")"
+}
+
+# Succeeds when the state folder $1 can hold a permission for ${WORKDIR}. If not,
+# it prints why. It makes nothing.
+session_start_place() {
+    local state
+    case "/$1/" in
+        */../*) printf "the path %s holds a '..' part" "$1"
+                return 1 ;;
+    esac
+    if ! state="$(panel_physical_path "$1")"; then
+        printf '%s cannot be resolved' "$1"
+        return 1
+    fi
+    if panel_within "${state}" "${WORKDIR}"; then
+        printf "this directory holds the owner panel's state folder %s, so its sessions get no start program" "${state}"
+        return 1
+    fi
+}
+
+# Succeeds when $1 is not to be seen because a folder above it cannot be entered,
+# or is a link that leads nowhere: then nobody can say that it is not there.
+session_start_hidden() {
+    local path="$1"
+    while [ ! -e "${path}" ] && [ ! -L "${path}" ]; do
+        path="${path%/*}"
+        path="${path:-/}"
+    done
+    [ "${path}" != "$1" ] && [ ! -x "${path}" ] && { [ -d "${path}" ] || [ ! -e "${path}" ]; }
+}
+
+# Succeeds only when the file $1 is the owner's permission for ${WORKDIR}. If not,
+# it prints why.
+session_start_allowed() {
+    local file="$1" owner workspace root folder why text=""
+    owner="${file%/*}"
+    workspace="${owner%/*}"
+    root="${workspace%/*}"
+    session_start_place "${root}" || return 1
+    if session_start_hidden "${file}"; then
+        printf '%s cannot be reached, so it may be there' "${file}"
+        return 1
+    fi
+    for folder in "${root}" "${workspace}" "${owner}"; do
+        if ! why="$(private_dir_fault "${folder}")"; then
+            printf '%s %s' "${folder}" "${why}"
+            return 1
+        fi
+    done
+    if [ -L "${file}" ]; then
+        printf '%s is a symbolic link' "${file}"
+    elif [ ! -f "${file}" ]; then
+        printf '%s is not a regular file' "${file}"
+    elif [ ! -O "${file}" ]; then
+        printf '%s belongs to another user' "${file}"
+    # `read` ends with 0 only at a NUL byte, so here it has to fail, at the end of the file.
+    elif { IFS= read -r -d '' text < "${file}"; } 2>/dev/null || [ "${text}" != "on"$'\n'"${WORKDIR}"$'\n' ]; then
+        printf "%s does not hold exactly the two lines 'on' and '%s'" "${file}" "${WORKDIR}"
+    else
+        return 0
+    fi
+    return 1
+}
+
+session_start_failed() {
+    echo "devenv: session-start: $*." >&2
+    exit 1
+}
+
+session_start_on() {
+    local file="$1" owner workspace root folder why
+    owner="${file%/*}"
+    workspace="${owner%/*}"
+    root="${workspace%/*}"
+    # Before anything is made, so that nothing appears inside the directory.
+    why="$(session_start_place "${root}")" || session_start_failed "${why}"
+    for folder in "${root}" "${workspace}" "${owner}"; do
+        if [ ! -e "${folder}" ] && [ ! -L "${folder}" ]; then
+            (umask 077; mkdir -p -- "${folder}") 2>/dev/null || :
+        fi
+        why="$(private_dir_fault "${folder}")" || session_start_failed "${folder} ${why}"
+    done
+    # A new file: noclobber does not write into one that is there, or through a link.
+    rm -f -- "${file}" 2>/dev/null || :
+    (umask 077; set -C; printf 'on\n%s\n' "${WORKDIR}" > "${file}") 2>/dev/null ||
+        session_start_failed "cannot write ${file}"
+    why="$(session_start_allowed "${file}")" || session_start_failed "${why}"
+    cat <<EOF
+devenv: the start program is now allowed for ${WORKDIR}.
+Every new session of this directory runs .agents/session-start before its command,
+as the session's user, with the network and the credentials of that session, and
+before any permission check of an agent.
+Every session of this directory can change that file and what it starts, so one
+session can leave code for all later ones, also for a session with more access.
+Take the permission back with: devenv session-start off
+EOF
+}
+
+session_start_off() {
+    local file="$1" owner workspace folder
+    owner="${file%/*}"
+    workspace="${owner%/*}"
+    # Through a link, the file to remove could be another one.
+    for folder in "${workspace%/*}" "${workspace}" "${owner}"; do
+        [ ! -L "${folder}" ] || session_start_failed "${folder} is a symbolic link; nothing was removed"
+    done
+    # The result of rm decides: a file in a folder that cannot be entered looks like none.
+    rm -f -- "${file}" 2>/dev/null || session_start_failed "cannot remove ${file}, so it may still be there"
+    echo "devenv: the start program is not allowed for ${WORKDIR}."
+}
+
+session_start_status() {
+    local file="$1" why
+    if why="$(session_start_allowed "${file}")"; then
+        printf 'on\n%s\n' "${file}"
+        return
+    fi
+    printf 'off\n%s\n' "${file}"
+    # Something stands there and does not count, or can stand there: say why.
+    if [ -e "${file}" ] || [ -L "${file}" ] || session_start_hidden "${file}"; then
+        echo "devenv: session-start: ${why}." >&2
+    fi
+}
+
+run_session_start() {
+    local file
+    case "${1:-status}" in
+        status|on|off) ;;
+        -h|--help)     usage; exit 0 ;;
+        *)  echo "devenv: unknown argument for 'devenv session-start': $1" >&2
+            echo "Usage: devenv session-start [status|on|off]" >&2
+            exit 1 ;;
+    esac
+    if [ $# -gt 1 ]; then
+        echo "Usage: devenv session-start [status|on|off]" >&2
+        exit 1
+    fi
+    WORKDIR="$(pwd -P)"
+    file="$(session_start_file)" ||
+        session_start_failed "no place for the permission: set DEVENV_PANEL_STATE or HOME"
+    "session_start_${1:-status}" "${file}"
+    exit 0
+}
+
+# Before the options: like 'sessions', these two are commands of the launcher only
+# as the first word. They need the settings above and no Docker.
+case "${1:-}" in
+    panel)         shift; run_panel "$@" ;;
+    session-start) shift; run_session_start "$@" ;;
+esac
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -840,6 +1019,7 @@ while [[ $# -gt 0 ]]; do
         --open)     FIREWALL="off"; shift ;;
         --nested-sandbox) NESTED="on"; shift ;;
         --shared)   SHARED="on"; shift ;;
+        --no-session-start) START_PROGRAM="off"; shift ;;
         --role)     if [[ $# -lt 2 || "$2" == --* ]]; then
                         echo "devenv: --role requires text." >&2
                         exit 1
@@ -1187,6 +1367,16 @@ if [ "${DEVENV_PANEL:-}" != off ]; then
     setup_panel || :
 else
     panel_warn_if_held
+fi
+
+# After setup_panel, which sets PANEL_ARGS anew. "off" is said too: without it a
+# value from the ENV of an add-on's image would count.
+if [ "${START_PROGRAM}" = on ] && START_FILE="$(session_start_file)" &&
+        session_start_allowed "${START_FILE}" >/dev/null; then
+    PANEL_ARGS+=(-e DEVENV_SESSION_START=on)
+    echo "devenv: the start program .agents/session-start is allowed for this session." >&2
+else
+    PANEL_ARGS+=(-e DEVENV_SESSION_START=off)
 fi
 
 exec docker run --rm "${IO_FLAGS[@]}" --init \

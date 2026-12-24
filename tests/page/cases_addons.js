@@ -9,6 +9,7 @@ const INBOX_ROW = 'Questions on the panel';
 const NO_REPORTS = 'No session has reported yet.';
 const LEFT_OUT = '! Not all reports could be read: there are too many sessions or reports.';
 const POSITIONS = ['By default', 'On', 'Off'];
+const NOT_REPORTED = 'No report from:';
 
 async function onAddons(page) {
   await page.start();
@@ -38,6 +39,22 @@ function chosen(page, title) {
   const pressed = POSITIONS.filter((label) => position(page, title, label).getAttribute('aria-pressed') === 'true');
   assert.strictEqual(pressed.length, 1, `pressed in "${title}": ${pressed}`);
   return pressed[0];
+}
+
+function startOf(name) {
+  return `devenv-shop-1a2b3c4d-${name}.20261224T120000Z.00000000`;
+}
+
+// The line of the sessions without a report: the last part of the reports of the row.
+function lineAfterReports(page, title) {
+  return row(page, title).querySelector('.reports').childNodes.at(-1);
+}
+
+// The line of a tool that the panel gives this many sessions for.
+async function lineFor(page, number) {
+  entryOf(page, 'reports').not_reported = Array.from({ length: number }, (_, index) => startOf(`codex-${index + 1}`));
+  await onAddons(page);
+  return textOf(lineAfterReports(page, 'Daily reports'));
 }
 
 function inboxSwitch(page) {
@@ -146,6 +163,49 @@ module.exports = (it) => {
     await onAddons(page);
     assert.strictEqual(row(page, 'Session self-test').querySelectorAll('li').length, 2);
     assert(textOf(row(page, 'Session self-test')).includes(LEFT_OUT));
+  });
+
+  it('should name the sessions without a report after the reports, muted', async (page) => {
+    await onAddons(page);
+    const line = lineAfterReports(page, 'Session self-test');
+    assert.strictEqual(textOf(line), `${NOT_REPORTED} codex-1`);
+    assert.strictEqual(line.className, 'note');
+    assert.strictEqual(textOf(lineAfterReports(page, 'Daily reports')), `${NOT_REPORTED} claude-1, codex-1`);
+  });
+
+  it('should name the sessions of the entry, not those of the session list', async (page) => {
+    entryOf(page, 'reports').not_reported = [startOf('codex-7')];
+    page.state.sessions = [];
+    await onAddons(page);
+    assert.strictEqual(textOf(lineAfterReports(page, 'Daily reports')), `${NOT_REPORTED} codex-7`);
+  });
+
+  for (const [what, value] of [['null', null], ['an empty list', []], ['no list, as of an older panel', undefined]]) {
+    it(`should show no line about missing reports for ${what}`, async (page) => {
+      entryOf(page, 'reports').not_reported = value;
+      await onAddons(page);
+      assert(!textOf(row(page, 'Daily reports')).includes(NOT_REPORTED));
+      assert(textOf(row(page, 'Daily reports')).includes(NO_REPORTS));
+    });
+  }
+
+  it('should name ten sessions without a report and count none more', async (page) => {
+    const line = await lineFor(page, 10);
+    assert(line.endsWith('codex-9, codex-10'), line);
+  });
+
+  it('should name ten sessions without a report and count the others', async (page) => {
+    const line = await lineFor(page, 13);
+    assert(line.startsWith(`${NOT_REPORTED} codex-1, codex-2, `), line);
+    assert(line.endsWith('codex-9, codex-10 and 3 more'), line);
+  });
+
+  it('should say in Russian which sessions have no report', async (page) => {
+    await lineFor(page, 11);
+    await page.chooseLanguage('ru');
+    const line = textOf(lineAfterReports(page, 'Ежедневные отчёты'));
+    assert(line.startsWith('Нет отчёта: codex-1, '), line);
+    assert(line.endsWith('codex-10 и ещё 1'), line);
   });
 
   it('should show the inbox and one row for each other stored switch without data', async (page) => {

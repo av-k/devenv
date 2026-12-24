@@ -43,7 +43,7 @@ BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without
          "stations": []}
 INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
          "switch": {"id": "inbox", "on": True, "changed": False, "digest": None}, "status": None,
-         "reports_left_out": False, "warnings": []}
+         "not_reported": None, "reports_left_out": False, "warnings": []}
 FAKE_UNITS = (
     Unit(id="conveyor", script="conveyor.js", read=lambda context: (BOARD, []), most_bytes=1024),
     Unit(id="addons", script="addons.js", read=lambda context: ([INBOX], []), most_bytes=1024),

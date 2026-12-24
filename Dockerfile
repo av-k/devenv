@@ -300,6 +300,18 @@ RUN status=0; \
         exit 1; \
     fi
 
+# The start program of the workspace: entrypoint.sh puts this helper before the
+# command when the owner allowed it on the host; see "A start program of the
+# workspace" in README.md. Not on PATH: nobody has to call it. Root-owned and
+# unwritable, like the wrappers.
+COPY session-start /opt/devenv/lib/session-start
+RUN chmod 0555 /opt/devenv/lib/session-start \
+    && chown root:root /opt/devenv/lib/session-start
+
+# As node, by its first line, as entrypoint.sh starts it. A helper that cannot
+# start would keep every session with the permission from starting.
+RUN setpriv --reuid=node --regid=node --init-groups -- /opt/devenv/lib/session-start --help
+
 WORKDIR /app
 
 # Starts as root only long enough to apply the egress filter, then drops to

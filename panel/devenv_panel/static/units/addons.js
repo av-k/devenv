@@ -26,6 +26,8 @@
       reportedBy: 'Reported by the sessions',
       noReports: 'No session has reported yet.',
       reportsLeftOut: 'Not all reports could be read: there are too many sessions or reports.',
+      notReported: 'No report from: {names}',
+      andMore: 'and {n} more',
       switchesOnHost: 'The switches are kept on the host: agents can read them but cannot change them.',
       notices: 'Notices',
       noNotices: 'No notices.',
@@ -85,6 +87,8 @@
       reportedBy: 'Сообщают сессии',
       noReports: 'Ни одна сессия ещё не сообщала.',
       reportsLeftOut: 'Не все сообщения удалось прочитать: слишком много сессий или сообщений.',
+      notReported: 'Нет отчёта: {names}',
+      andMore: 'и ещё {n}',
       switchesOnHost: 'Переключатели хранятся на хосте: агенты их читают, но изменить не могут.',
       notices: 'Замечания',
       noNotices: 'Замечаний нет.',
@@ -132,6 +136,7 @@
     unread: { badge: 'notRead', what: 'unreadWhat' }
   };
   const LAST_ORDER = 9999;
+  const MOST_NAMED_SESSIONS = 10;
   const {
     agentName, button, clockTime, el, goTo, lookUp, renderWhenChanged, setText, shortName, showStatus, switchButton
   } = devenvPanel.ui;
@@ -328,13 +333,23 @@
   /* Reports of the sessions: what a session says about a tool. A summary is its own text. */
 
   // With reports left out, an empty list does not mean that no session has reported.
-  function reportList({ status: reports, reports_left_out: isCut }) {
+  function reportList({ status: reports, not_reported: silent, reports_left_out: isCut }) {
     if (!reports) return null;
     const none = isCut ? null : el('div', 'note', t('noReports'));
     return el('div', 'reports',
       el('h3', '', t('reportedBy')),
       reports.length ? el('ul', 'plain-list', ...reports.map(reportItem)) : none,
-      isCut ? el('div', 'warn', `! ${t('reportsLeftOut')}`) : null);
+      isCut ? el('div', 'warn', `! ${t('reportsLeftOut')}`) : null,
+      notReportedLine(silent));
+  }
+
+  // The panel names these sessions in the read that takes the reports: the session list of the page can be newer.
+  // An older panel sends no list.
+  function notReportedLine(starts) {
+    if (!starts || !starts.length) return null;
+    const names = starts.slice(0, MOST_NAMED_SESSIONS).map(sessionOfStart).join(', ');
+    const more = starts.length - MOST_NAMED_SESSIONS;
+    return el('div', 'note', t('notReported', { names }), more > 0 ? ` ${t('andMore', { n: more })}` : null);
   }
 
   // The marks of the panel stand in the first line. The text of the session stands apart, as a quote, so that it

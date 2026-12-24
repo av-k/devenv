@@ -1,9 +1,20 @@
 #!/bin/sh
-# Applies the egress filter (root), then drops to the unprivileged user.
+# Applies the egress filter (root), then drops to the unprivileged user. When the
+# owner allowed it, the start program of the workspace runs before the command.
 set -eu
 
 RUN_AS_UID="${DEVENV_UID:-1000}"
 RUN_AS_GID="${DEVENV_GID:-1000}"
+
+# The launcher sets this variable, to "on" only when the owner allowed the start
+# program. The helper stands before the command in both of the last lines below,
+# so it runs as the user of the session, runs /app/.agents/session-start and then
+# becomes the command. It gets the signals that are ignored now, because Python
+# ignores two more, and the command must not see that.
+if [ "${DEVENV_SESSION_START:-}" = "on" ] && [ -x /opt/devenv/lib/session-start ]; then
+    set -- /opt/devenv/lib/session-start /app \
+        "$(sed -n 's/^SigIgn:[[:space:]]*//p' /proc/self/status 2>/dev/null)" -- "$@"
+fi
 
 if [ "$(id -u)" -eq 0 ]; then
     if [ "${DEVENV_FIREWALL:-on}" = "on" ]; then

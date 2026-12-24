@@ -35,6 +35,8 @@ MOST_VALUE_CHARS = 400
 # The JSON of all entries of the workspace, and of all reports in them: the page gets them every two seconds.
 MOST_ADDONS_BYTES = 256 * 1024
 MOST_REPORTS_BYTES = 96 * 1024
+# The names in `not_reported` of all entries. With the two bounds above it stays below `most_bytes` of the unit.
+MOST_NOT_REPORTED_BYTES = 24 * 1024
 MOST_STATUS_FILES = 300
 # Also of files that are not there: every session is asked about every add-on.
 MOST_STATUS_LOOKUPS = 1000
@@ -79,14 +81,14 @@ def _panel_entry(switches):
     """The page has the texts of the panel's own add-on."""
     return {"id": PANEL_ADDON_ID, "source": "panel", "title": {}, "what": {}, "agents": list(AGENTS),
             "configured": {}, "order": 0, "switch": _switch(PANEL_ADDON_ID, switches[PANEL_ADDON_ID]),
-            "status": None, "reports_left_out": False, "warnings": []}
+            "status": None, "not_reported": None, "reports_left_out": False, "warnings": []}
 
 
 def _stored_entry(addon_id, on):
     """For a stored value without a description: a tool still reads it, so the owner must see it."""
     return {"id": addon_id, "source": "stored", "title": {}, "what": {}, "agents": [], "configured": {},
             "order": STORED_ORDER, "switch": _switch(addon_id, on, changed=True), "status": None,
-            "reports_left_out": False, "warnings": []}
+            "not_reported": None, "reports_left_out": False, "warnings": []}
 
 
 def _switch(addon_id, on, changed=False, digest=None):
@@ -95,18 +97,22 @@ def _switch(addon_id, on, changed=False, digest=None):
 
 
 def _read_reports(entries, context):
-    """Fills `status` and `reports_left_out` of the entries that ask for a status. Returns the notices."""
+    """Fills `status`, `reports_left_out` and `not_reported` of the entries that ask for a status. Returns the
+    notices."""
     notices, files_read, room = [], 0, MOST_REPORTS_BYTES
-    wanted = [(entry, session["start"]) for entry in entries if entry["status"] is not None
+    silent = {}  # add-on id -> the starts of the sessions that `not_reported` names
+    wanted = [(entry, session) for entry in entries if entry["status"] is not None
               for session in context.sessions]
-    for lookups, (entry, start) in enumerate(wanted):
+    for lookups, (entry, session) in enumerate(wanted):
         if files_read == MOST_STATUS_FILES or lookups == MOST_STATUS_LOOKUPS:
             for unread_entry, _ in wanted[lookups:]:
                 unread_entry["reports_left_out"] = True
             break
-        report, refusal = _read_report(context, start, entry["id"])
+        report, refusal = _read_report(context, session["start"], entry["id"])
         if refusal:
             notices.append(refusal)
+        if not report and _is_expected_to_report(entry, session):
+            silent.setdefault(entry["id"], []).append(session["start"])
         size = len(to_json(report)) if report else 0
         if size > room:
             entry["reports_left_out"] = True
@@ -114,7 +120,29 @@ def _read_reports(entries, context):
             room -= size
             entry["status"].append(report)
         files_read += 1 if report or refusal else 0
+    _name_silent_sessions(entries, silent)
     return notices
+
+
+def _is_expected_to_report(entry, session):
+    """Connected, and not of a CLI that the tool leaves out. A tool that names no CLI is for all of them, and a shell
+    session has none of the panel's agent words."""
+    is_left_out = bool(entry["agents"]) and session["agent"] in AGENTS and session["agent"] not in entry["agents"]
+    return session["connected"] and not is_left_out
+
+
+def _name_silent_sessions(entries, silent):
+    """Fills `not_reported`. It stays None where the panel cannot name them all: reports are left out, or the names do
+    not fit into their byte bound."""
+    room = MOST_NOT_REPORTED_BYTES
+    for entry in entries:
+        if entry["status"] is None or entry["reports_left_out"]:
+            continue
+        starts = silent.get(entry["id"], [])
+        size = len(to_json(starts))
+        if size <= room:
+            room -= size
+            entry["not_reported"] = starts
 
 
 def _read_report(context, start, addon_id):
@@ -302,7 +330,8 @@ def _entry(addon_id, values, warnings):
     return {"id": addon_id, "source": "workspace", "title": by_language("title"), "what": by_language("what"),
             "agents": _agent_words(values.get("agents", "")), "configured": by_language("configured"),
             "order": int(values.get("order", DEFAULT_ORDER)), "switch": None,
-            "status": [] if "status" in values else None, "reports_left_out": False, "warnings": warnings}
+            "status": [] if "status" in values else None, "not_reported": None, "reports_left_out": False,
+            "warnings": warnings}
 
 
 def _file_notice(name, problem, errors=()):

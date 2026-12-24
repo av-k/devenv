@@ -69,7 +69,7 @@ class PanelEntry(AddonsTestCase):
         self.assertEqual(self.read()[0][0], {
             "id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": ["claude", "codex", "agy"],
             "configured": {}, "order": 0, "switch": {"id": "inbox", "on": True, "changed": False, "digest": None},
-            "status": None, "reports_left_out": False, "warnings": []})
+            "status": None, "not_reported": None, "reports_left_out": False, "warnings": []})
 
     def test_should_give_the_switch_off(self):
         self.assertEqual(self.read(inbox=False)[0][0]["switch"], {"id": "inbox", "on": False, "changed": False,
@@ -96,7 +96,8 @@ class Descriptions(AddonsTestCase):
         self.write("tool.conf", "")
         self.assertEqual(self.only_entry(), {
             "id": "tool", "source": "workspace", "title": {}, "what": {}, "agents": [], "configured": {},
-            "order": 1000, "switch": None, "status": None, "reports_left_out": False, "warnings": []})
+            "order": 1000, "switch": None, "status": None, "not_reported": None, "reports_left_out": False,
+            "warnings": []})
 
     def test_should_give_a_language_only_when_the_file_has_its_key(self):
         self.write("tool.conf", "title.ru=Только\n")
@@ -183,7 +184,7 @@ class Switches(AddonsTestCase):
     def stored_entry(self, addon_id, on):
         return {"id": addon_id, "source": "stored", "title": {}, "what": {}, "agents": [], "configured": {},
                 "order": 9999, "switch": {"id": addon_id, "on": on, "changed": True, "digest": None},
-                "status": None, "reports_left_out": False, "warnings": []}
+                "status": None, "not_reported": None, "reports_left_out": False, "warnings": []}
 
     def test_should_show_the_stored_values_without_a_valid_description_last_and_by_id(self):
         self.write("tool.conf", self.content + "order=9999\n")
@@ -358,7 +359,7 @@ class ReportsTestCase(unittest.TestCase):
         (self.state.workspace / ".agents" / "addons").mkdir(parents=True)
         self.describe("tool")
 
-    def describe(self, addon_id, text="status=session\n"):
+    def describe(self, addon_id, text="status=session\nagents=claude,codex,agy\n"):
         (self.state.workspace / ".agents" / "addons" / f"{addon_id}.conf").write_text(text)
 
     def put(self, session=None, addon_id="tool", **changes):
@@ -376,6 +377,9 @@ class ReportsTestCase(unittest.TestCase):
 
     def reports(self):
         return self.read()[0][0]["status"]
+
+    def silent(self):
+        return self.read()[0][0]["not_reported"]
 
 
 class Reports(ReportsTestCase):
@@ -417,6 +421,68 @@ class Reports(ReportsTestCase):
     def test_should_read_nothing_from_a_session_of_an_older_launcher(self):
         self.session.status.rmdir()
         self.assertEqual((self.reports(), self.read()[1]), ([], []))
+
+
+class NotReported(ReportsTestCase):
+    """`not_reported`: the connected sessions without a usable report. The bounds are in ReportBounds."""
+
+    def test_should_name_the_connected_sessions_without_a_report_in_the_order_of_the_sessions(self):
+        second, third = self.state.start_session("codex"), self.state.start_session("agy")
+        self.assertEqual(self.silent(), [self.session.start, second.start, third.start])
+
+    def test_should_not_name_a_session_that_reported(self):
+        second = self.state.start_session("codex")
+        self.put()
+        self.assertEqual(self.silent(), [second.start])
+
+    def test_should_give_an_empty_list_when_every_connected_session_reported(self):
+        self.put()
+        self.assertEqual(self.silent(), [])
+
+    def test_should_not_name_a_session_that_is_not_connected(self):
+        gone = self.state.start_session(number=2, connected=False)
+        gone.submit(kind="note", title="a", question="b", blocking=False, wake="waiter")
+        self.assertEqual(self.silent(), [self.session.start])
+        self.assertEqual(self.sessions, [self.session.start, gone.start])
+
+    def test_should_name_a_session_whose_report_cannot_be_used(self):
+        self.put().write_text("{")
+        entries, notices = self.read()
+        self.assertEqual((entries[0]["not_reported"], [notice["problem"] for notice in notices]),
+                         ([self.session.start], ["bad-json"]))
+
+    def test_should_answer_for_each_tool_on_its_own(self):
+        self.describe("other")
+        self.put(addon_id="other")
+        self.assertEqual([entry["not_reported"] for entry in self.read()[0]], [[], [self.session.start]])
+
+    def test_should_give_null_to_a_description_that_does_not_ask_for_a_status(self):
+        self.describe("tool", "title=a\n")
+        self.assertIsNone(self.silent())
+
+    def test_should_not_name_a_session_of_a_cli_that_the_tool_does_not_name(self):
+        codex = self.state.start_session("codex")
+        self.state.start_session("agy")
+        self.describe("tool", "status=session\nagents=claude,codex\n")
+        self.assertEqual(self.silent(), [self.session.start, codex.start])
+
+    def test_should_name_a_shell_session_whatever_the_tool_names(self):
+        shell = self.state.start_session("-")
+        self.describe("tool", "status=session\nagents=codex\n")
+        self.assertEqual(self.silent(), [shell.start])
+
+    def test_should_name_every_connected_session_for_a_tool_that_names_no_cli(self):
+        self.state.start_session("-")
+        self.describe("tool", "status=session\n")
+        named = self.silent()
+        self.assertEqual((len(self.sessions) > 1, named), (True, self.sessions))
+
+    def test_should_name_the_shown_sessions_when_the_list_of_sessions_is_cut(self):
+        self.state.start_session(number=2)
+        for bound in ("MAX_SESSIONS_SHOWN", "MAX_STARTS_READ"):
+            with self.subTest(bound=bound), mock.patch.object(state, bound, 1):
+                named = self.silent()
+                self.assertEqual((len(self.sessions), named), (1, self.sessions))
 
 
 class RefusedReports(ReportsTestCase):
@@ -496,7 +562,8 @@ class ReportBounds(ReportsTestCase):
         """The unit with many sessions, without a folder for each."""
         workspace = safe_read.open_folder(str(self.state.workspace))
         self.addCleanup(os.close, workspace)
-        starts = tuple({"start": f"{'s' * 90}{number:03}.20261224T120000Z.00000000"} for number in range(sessions))
+        starts = tuple({"start": f"{'s' * 90}{number:03}.20261224T120000Z.00000000", "connected": True, "agent": "-"}
+                       for number in range(sessions))
         return units.Context(workspace=workspace, now=NOW, switches={"inbox": True}, described={}, sessions=starts,
                              session_file=session_file)
 
@@ -539,6 +606,42 @@ class ReportBounds(ReportsTestCase):
         self.assertLessEqual(len(output.to_json(data[1]["status"])), addons.MOST_REPORTS_BYTES + 1024)
         self.assertEqual([(notice["file"], notice["problem"]) for notice in notices], [("status", "too-many")])
         self.assertTrue(data[1]["reports_left_out"])
+
+    def test_should_give_null_to_a_tool_whose_lookups_are_cut_and_name_the_sessions_of_the_others(self):
+        self.tools(2)
+        with mock.patch.object(addons, "MOST_STATUS_LOOKUPS", 5):
+            data, _ = addons.read_unit(self.contexts(lambda *_: None, sessions=2))
+        self.assertEqual([entry["not_reported"] and len(entry["not_reported"]) for entry in data[1:]], [2, 2, None])
+
+    def test_should_give_null_to_a_tool_with_reports_over_their_byte_bound(self):
+        wide = json.dumps({**REPORT, "summary": "\U0001f600" * 200}, ensure_ascii=False).encode()
+
+        def session_file(start, *_):
+            return None if start.startswith("s" * 90 + "000") else wide
+        data, _ = addons.read_unit(self.contexts(session_file))
+        self.assertEqual((data[1]["reports_left_out"], data[1]["not_reported"]), (True, None))
+
+    def test_should_give_null_when_the_names_do_not_fit_into_their_byte_bound(self):
+        self.tools(3)
+        context = self.contexts(lambda *_: None, sessions=2)
+        both = len(output.to_json([session["start"] for session in context.sessions]))
+        with mock.patch.object(addons, "MOST_NOT_REPORTED_BYTES", 2 * both):
+            data, _ = addons.read_unit(context)
+        self.assertEqual([entry["not_reported"] and len(entry["not_reported"]) for entry in data[1:]],
+                         [2, 2, None, None])
+        self.assertEqual([entry["reports_left_out"] for entry in data[1:]], [False] * 4)
+
+    def test_should_stay_inside_the_bounds_with_the_largest_descriptions_reports_and_names(self):
+        lines = [f"{key}={chr(0x1f600) * 400}" for key in ("title", "what", "configured")]
+        for position in range(50):
+            self.describe(f"t{position:02}", "\n".join(["status=session", "switch=yes", *lines]))
+        wide = json.dumps({**REPORT, "summary": "\U0001f600" * 200}, ensure_ascii=False).encode()
+
+        def session_file(start, name, _):
+            return wide if name == "t00.json" else None
+        data, notices = addons.read_unit(self.contexts(session_file, sessions=100))
+        self.assertGreater(len(output.to_json(data)), addons.MOST_ADDONS_BYTES)
+        self.assert_fits(data, notices)
 
     def test_should_not_blame_the_descriptions_for_too_many_notices_about_reports(self):
         data, notices = addons.read_unit(self.contexts(lambda *_: b"{"))

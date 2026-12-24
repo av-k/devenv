@@ -140,6 +140,15 @@ class LauncherCase(unittest.TestCase):
         self.assertEqual(lines.pop(), b"")
         return [line.decode().split("=", 1) for line in lines]
 
+    def slug(self, folder=None):
+        """As project_slug of the launcher: the name of the directory, made safe, and the checksum of its path."""
+        folder = folder or self.workdir
+        name = re.sub(r"[^a-z0-9_.-]", "-", folder.name.lower())[:40]
+        checksum = subprocess.run(
+            ["cksum"], input=str(folder).encode(), capture_output=True, check=True,
+        ).stdout.split()[0]
+        return f"{name}-{int(checksum):08x}"
+
     def start_folders(self, state=None):
         return sorted((state or self.state).glob("*/sessions/*"))
 
@@ -531,14 +540,6 @@ class PanelCommandTests(LauncherCase):
     def base(self, state=None):
         return ["--workspace", str(self.workdir), "--state", str(state or self.state), "--slug", self.slug()]
 
-    def slug(self):
-        """As project_slug of the launcher: the name of the directory, made safe, and the checksum of its path."""
-        name = re.sub(r"[^a-z0-9_.-]", "-", self.workdir.name.lower())[:40]
-        checksum = subprocess.run(
-            ["cksum"], input=str(self.workdir).encode(), capture_output=True, check=True,
-        ).stdout.split()[0]
-        return f"{name}-{int(checksum):08x}"
-
     def test_should_run_the_panel_for_this_directory_without_docker(self):
         self.stub("docker", 'echo "called" >> "$TEST_DOCKER_RECORD/calls"; exit 1')
         alias = self.root / "alias"
@@ -607,6 +608,301 @@ class PanelCommandTests(LauncherCase):
                 result = self.run_launcher(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("devenv panel [--port N] [--lang CODE]", result.stdout)
+
+
+class StartProgramCase(LauncherCase):
+    def setUp(self):
+        super().setUp()
+        self.permission = self.state / self.slug() / "owner/session-start"
+
+    def command(self, *args, status=0, cwd=None):
+        """`devenv session-start`, which needs no Docker; returns its output and its errors."""
+        result = self.run_launcher("session-start", *args, cwd=cwd)
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertFalse((self.record / "calls").exists(), "docker was called")
+        return result.stdout, result.stderr
+
+    def exact(self, folder=None):
+        return f"on\n{folder or self.workdir}\n".encode()
+
+    def write_permission(self, content=None, path=None):
+        """As `on` leaves it, but with any content and at any place."""
+        content = self.exact() if content is None else content
+        path = path or self.permission
+        for folder in (path.parents[2], path.parents[1], path.parent):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        path.write_bytes(content)
+
+    def assert_passed(self, passed, *args, cwd=None):
+        """What docker gets: the variable, exactly once and before the image. "off" is said too, because the
+        image of an add-on can have a value of its own."""
+        error, run = self.launch(*args or ("claude",), cwd=cwd)
+        named = [arg for arg in run if "SESSION_START" in arg]
+        self.assertEqual(named, ["DEVENV_SESSION_START=on" if passed else "DEVENV_SESSION_START=off"])
+        place = run.index(named[0])
+        self.assertEqual(run[place - 1], "-e")
+        self.assertLess(place, run.index("devenv:test"))
+        self.assertEqual("the start program" in error, passed, error)
+        return error, run
+
+
+class StartProgramCommandTests(StartProgramCase):
+    def test_should_allow_show_and_take_back_the_permission(self):
+        self.assertEqual(self.command(), (f"off\n{self.permission}\n", ""))
+        self.assertFalse(self.state.exists())
+        output, error = self.command("on")
+        self.assertEqual(error, "")
+        for part in (str(self.workdir), "credentials", "one\nsession can leave code for all later ones",
+                     "devenv session-start off"):
+            self.assertIn(part, output)
+        self.assertEqual(self.permission.read_bytes(), self.exact())
+        for args in ((), ("status",)):
+            self.assertEqual(self.command(*args), (f"on\n{self.permission}\n", ""))
+        self.command("on")
+        self.assertEqual(self.permission.read_bytes(), self.exact())
+        self.command("off")
+        self.assertFalse(self.permission.exists())
+        self.assertEqual(self.command("status"), (f"off\n{self.permission}\n", ""))
+        self.command("off")
+
+    def test_should_make_folders_that_only_the_owner_can_enter(self):
+        self.command("on")
+        for folder in self.permission.parents[:3]:
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
+        self.assertEqual(stat.S_IMODE(self.permission.stat().st_mode), 0o600)
+
+    def test_should_refuse_other_words(self):
+        for args in (("yes",), ("on", "off"), ("--on",), ("status", "x")):
+            with self.subTest(args=args):
+                output, error = self.command(*args, status=1)
+                self.assertEqual(output, "")
+                self.assertIn("Usage: devenv session-start [status|on|off]\n", error)
+        self.assertFalse(self.state.exists())
+
+    def test_should_not_allow_it_in_a_directory_that_holds_the_state_folder(self):
+        self.env["DEVENV_PANEL_STATE"] = str(self.workdir / "state")
+        output, error = self.command("on", status=1)
+        self.assertEqual(output, "")
+        self.assertIn("this directory holds the owner panel's state folder", error)
+        self.assertEqual(list(self.workdir.iterdir()), [])
+
+    def test_should_not_allow_it_through_a_link_or_an_open_folder(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        self.state.symlink_to(elsewhere)
+        self.assertIn("is a symbolic link", self.command("on", status=1)[1])
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.state.unlink()
+        self.state.mkdir(mode=0o700)
+        self.state.chmod(0o755)
+        self.assertIn("is open to group or others", self.command("on", status=1)[1])
+        self.assertEqual(list(self.state.iterdir()), [])
+
+    def test_should_put_a_file_in_place_of_a_link_and_leave_its_target(self):
+        target = self.root / "target"
+        target.write_text("kept")
+        self.write_permission()
+        self.permission.unlink()
+        self.permission.symlink_to(target)
+        self.command("on")
+        self.assertFalse(self.permission.is_symlink())
+        self.assertEqual(target.read_text(), "kept")
+
+    def test_should_remove_nothing_through_a_link(self):
+        self.write_permission(path=self.root / "other/project/owner/session-start")
+        self.state.symlink_to(self.root / "other")
+        (self.root / "other/project").rename(self.root / "other" / self.slug())
+        self.assertIn("nothing was removed", self.command("off", status=1)[1])
+        self.assertTrue(self.permission.exists())
+
+    def test_should_say_when_it_cannot_write_or_remove(self):
+        self.write_permission()
+        self.permission.unlink()
+        self.permission.mkdir()
+        self.assertIn("cannot write", self.command("on", status=1)[1])
+        self.assertIn("cannot remove", self.command("off", status=1)[1])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can enter any folder")
+    def test_should_not_take_a_file_that_it_cannot_reach_for_none(self):
+        for folder in self.permission.parents[:3]:
+            with self.subTest(folder=folder):
+                self.write_permission()
+                folder.chmod(0o600)
+                try:
+                    output, error = self.command("off", status=1)
+                    self.assertEqual(output, "")
+                    self.assertIn(f"cannot remove {self.permission}, so it may still be there", error)
+                    output, error = self.command("status")
+                    self.assertTrue(output.startswith("off\n"), output)
+                    self.assertRegex(error, "cannot be (reached, so it may be there|resolved)")
+                finally:
+                    folder.chmod(0o700)
+                self.assertTrue(self.permission.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write to any folder")
+    def test_should_say_that_the_file_cannot_be_removed_from_a_folder_without_write_right(self):
+        self.write_permission()
+        self.permission.parent.chmod(0o500)
+        self.addCleanup(self.permission.parent.chmod, 0o700)
+        self.assertIn("cannot remove", self.command("off", status=1)[1])
+
+    def test_should_say_that_there_is_no_place_for_the_permission(self):
+        del self.env["DEVENV_PANEL_STATE"]
+        del self.env["HOME"]
+        for word in ("status", "on", "off"):
+            self.assertIn("set DEVENV_PANEL_STATE or HOME", self.command(word, status=1)[1])
+
+    def test_should_be_named_in_the_help(self):
+        result = self.run_launcher("--help")
+        self.assertIn("devenv session-start [status|on|off]", result.stdout)
+        self.assertIn("--no-session-start", result.stdout)
+        self.assertEqual(self.command("--help")[0], result.stdout)
+
+
+class StartProgramPermissionTests(StartProgramCase):
+    def assert_status_off(self, reason):
+        (self.record / "calls").unlink(missing_ok=True)
+        output, error = self.command()
+        self.assertTrue(output.startswith("off\n"), output)
+        self.assertIn(reason, error)
+
+    def assert_refused(self, reason):
+        """The permission is there, but counts neither for `status` nor for a session."""
+        self.assert_status_off(reason)
+        self.assert_passed(False)
+
+    def test_should_tell_the_image_only_with_the_permission(self):
+        self.assert_passed(False)
+        (self.record / "calls").unlink()
+        self.command("on")
+        self.assert_passed(True)
+        self.assert_passed(True, "--shared", "npm", "test")
+        self.env["DEVENV_PANEL"] = "off"
+        self.assert_passed(True)
+        (self.record / "calls").unlink()
+        self.command("off")
+        self.assert_passed(False)
+
+    def test_should_allow_one_directory_only(self):
+        self.command("on")
+        other = self.root / "other"
+        other.mkdir()
+        self.assert_passed(False, cwd=other)
+        alias = self.root / "alias"
+        alias.symlink_to(self.workdir)
+        self.assert_passed(True, cwd=alias)
+
+    def test_should_not_share_a_permission_between_directories_with_one_slug(self):
+        # The checksum of both paths is the same, whatever stands before these names.
+        first, second = (self.root / name / "shop" for name in ("mjrvhliz", "hvyfhkfm"))
+        for folder in (first, second):
+            folder.mkdir(parents=True)
+        self.assertEqual(self.slug(first), self.slug(second))
+        self.command("on", cwd=first)
+        output, error = self.command(cwd=second)
+        self.assertEqual(output, f"off\n{self.state / self.slug(second)}/owner/session-start\n")
+        self.assertIn(f"does not hold exactly the two lines 'on' and '{second}'", error)
+        self.assert_passed(False, cwd=second)
+        self.assert_passed(True, cwd=first)
+
+    def test_should_leave_the_program_out_with_the_option(self):
+        self.command("on")
+        self.assert_passed(False, "--no-session-start", "claude")
+        # After the command it is a word of the command.
+        _, run = self.launch("claude", "--no-session-start")
+        self.assertIn("DEVENV_SESSION_START=on", run)
+        self.assertEqual(run[-2:], ["claude", "--no-session-start"])
+
+    def test_should_not_take_the_variable_from_the_shell_or_env_local(self):
+        self.env["DEVENV_SESSION_START"] = "on"
+        self.assert_passed(False)
+        (self.repo / ".env.local").write_text("export DEVENV_SESSION_START=on START_PROGRAM=on START_FILE=x\n")
+        self.assert_passed(False)
+        self.write_permission()
+        self.env["DEVENV_SESSION_START"] = "off"
+        self.env["START_PROGRAM"] = "off"
+        (self.repo / ".env.local").unlink()
+        self.assert_passed(True)
+
+    def test_should_count_only_the_two_exact_lines(self):
+        for content in ("", "on", "on\n", "DIR\n", "on\nDIR", "on\nDIR\n\n", "on\n\nDIR\n", "on\r\nDIR\r\n",
+                        " on\nDIR\n", "ON\nDIR\n", "off\nDIR\n", "yes\nDIR\n", "on\nDIR/\n", "on\nDIR \n",
+                        "on\nDIR\noff\n", "on\nDIR\n\0", "o\0n\nDIR\n", f"on\n{self.root}\n", "on\n*\n"):
+            content = content.replace("DIR", str(self.workdir)).encode()
+            with self.subTest(content=content):
+                self.write_permission(content)
+                self.assert_refused("does not hold exactly the two lines 'on' and '")
+
+    def test_should_not_follow_a_link_to_the_file_or_a_folder(self):
+        for depth in range(4):
+            with self.subTest(depth=depth):
+                self.write_permission()
+                link = [self.permission, *self.permission.parents][depth]
+                target = self.root / f"target {depth}"
+                link.rename(target)
+                link.symlink_to(target)
+                self.assertEqual(self.permission.read_bytes(), self.exact())
+                self.assert_refused("is a symbolic link")
+                link.unlink()
+
+    def test_should_not_count_what_is_not_a_regular_file(self):
+        self.write_permission()
+        self.permission.unlink()
+        os.mkfifo(self.permission)
+        self.assert_refused("is not a regular file")
+
+    def test_should_not_count_a_file_of_another_user(self):
+        """Simulated: the test cannot give a file away, so a copy of the launcher looks at the owner of another one."""
+        text = self.launcher.read_text()
+        self.assertEqual(text.count('[ ! -O "${file}" ]'), 1)
+        self.write_permission()
+        for other, counts in ((self.permission, True), ("/", False)):
+            with self.subTest(other=other):
+                self.launcher.write_text(text.replace('[ ! -O "${file}" ]', f"[ ! -O '{other}' ]"))
+                if counts:
+                    self.assert_passed(True)
+                else:
+                    self.assert_refused("belongs to another user")
+
+    def test_should_not_count_in_a_folder_open_to_others(self):
+        self.write_permission()
+        self.permission.parent.chmod(0o770)
+        self.assert_refused("is open to group or others")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_should_not_count_a_file_that_cannot_be_read(self):
+        self.write_permission()
+        self.permission.chmod(0)
+        self.assert_refused("does not hold exactly the two lines 'on' and '")
+
+    def test_should_not_count_in_a_directory_that_holds_the_state_folder(self):
+        for state in (self.workdir / "state", self.workdir):
+            for panel in ("on", "off"):
+                with self.subTest(state=state, panel=panel):
+                    self.workdir.chmod(0o700)
+                    self.env.update(DEVENV_PANEL_STATE=str(state), DEVENV_PANEL=panel)
+                    self.write_permission(path=state / self.slug() / "owner/session-start")
+                    self.assert_status_off("this directory holds the owner panel's state folder")
+                    error, _ = self.assert_passed(False)
+                    self.assertIn("read and write the answers of every session", error)
+
+    def test_should_not_count_with_a_parent_part_in_the_state_path(self):
+        self.write_permission()
+        self.env["DEVENV_PANEL_STATE"] = f"{self.root}/repo/../state"
+        self.assert_refused("holds a '..' part")
+
+    def test_should_find_the_permission_with_a_link_above_the_state_folder(self):
+        (self.root / "way").symlink_to(self.root)
+        self.write_permission()
+        self.env["DEVENV_PANEL_STATE"] = f"{self.root}/way/state/"
+        self.assert_passed(True)
+
+    def test_should_run_a_container_command_of_that_name_after_the_separator(self):
+        for args in (("--", "session-start", "on"), ("--shared", "session-start", "on")):
+            with self.subTest(args=args):
+                _, run = self.launch(*args)
+                self.assertEqual(run[run.index("devenv:test") + 1:], ["session-start", "on"])
+        self.assertFalse(self.permission.exists())
 
 
 if __name__ == "__main__":

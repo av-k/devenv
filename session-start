@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -I
+"""session-start: runs the start program of the workspace, then becomes the command of the session.
+
+entrypoint.sh calls it only when the launcher says that the owner allowed the start program; see "A start
+program of the workspace" in README.md. Whatever happens to the program, the command starts. The one exception
+is a stop signal while the program runs: then the container is being stopped.
+
+IGNORED is the mask of the signals that were ignored before this program, as in SigIgn of /proc/self/status.
+"""
+
+import errno
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+USAGE = "Usage: session-start WORKSPACE [IGNORED] -- COMMAND [ARG...]"
+PROGRAM_FOLDER = ".agents"
+PROGRAM_NAME = "session-start"
+
+# For the checks and the run together.
+LIMIT_SECONDS = 5
+# A killed program is gone at once. Only one that hangs in the kernel can use this up.
+REAP_SECONDS = 0.5
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+# Nothing of the program is in this line: a session wrote the program.
+FAILURE_LINE = ("devenv: the start program of this workspace failed or took too long. "
+                "See the Add-ons tab of the owner panel.\n")
+
+EXIT_WRONG_ARGUMENTS = 2
+EXIT_CANNOT_EXECUTE = 126
+EXIT_NOT_FOUND = 127
+EXIT_SIGNAL_BASE = 128
+
+
+def main(arguments):
+    if arguments == ["--help"]:
+        print(USAGE)
+        return 0
+    before = arguments[:arguments.index("--")] if "--" in arguments else []
+    command = arguments[len(before) + 1:]
+    if len(before) not in (1, 2) or not command:
+        print(USAGE, file=sys.stderr)
+        return EXIT_WRONG_ARGUMENTS
+    workspace, ignored = before[0], signals_in("".join(before[1:]))
+    try:
+        undo_locale_change()
+        fine = run_start_program(workspace)
+    except Exception:
+        fine = False
+    if not fine:
+        tell_failure()
+    return become(command, ignored)
+
+
+def signals_in(mask):
+    """The signals of a mask in hexadecimal; none when it cannot be read."""
+    bits = int(mask, 16) if re.fullmatch("[0-9a-fA-F]+", mask) else 0
+    return {number for number in signal.valid_signals() if bits >> (number - 1) & 1}
+
+
+def undo_locale_change():
+    """Python changes LC_CTYPE in its own environment when it starts in the C locale. The command must not see that."""
+    with open("/proc/self/environ", "rb") as at_start:
+        entries = dict(entry.split(b"=", 1) for entry in at_start.read().split(b"\0") if b"=" in entry)
+    if b"LC_CTYPE" in entries:
+        os.environb[b"LC_CTYPE"] = entries[b"LC_CTYPE"]
+    else:
+        os.environb.pop(b"LC_CTYPE", None)
+
+
+def run_start_program(workspace):
+    """Whether all is well: the program ended with 0, or there is none to run."""
+    deadline = time.monotonic() + LIMIT_SECONDS
+    if os.geteuid() == 0 or not has_start_program(workspace):
+        return True
+    # Blocked signals wait until they are asked for, so none is lost between two steps. One that was ignored or
+    # blocked before is left to the command.
+    blocked_before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    stop_signals = {number for number in STOP_SIGNALS
+                    if number not in blocked_before and signal.getsignal(number) != signal.SIG_IGN}
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals | {signal.SIGCHLD})
+    try:
+        return run(workspace, deadline, stop_signals, mask)
+    finally:
+        # Without Python's own handler, a signal that waits ends this process as it would end the command.
+        if signal.SIGINT in stop_signals:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+def has_start_program(workspace):
+    """A regular file with an execute bit, and no symbolic link for it or its folder."""
+    opened = []
+    try:
+        opened.append(os.open(workspace, os.O_PATH | os.O_DIRECTORY))
+        opened.append(os.open(PROGRAM_FOLDER, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        opened.append(os.open(PROGRAM_NAME, os.O_PATH | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        mode = os.fstat(opened[-1]).st_mode
+        return stat.S_ISREG(mode) and mode & 0o111 != 0
+    except OSError:
+        return False
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def run(workspace, deadline, stop_signals, mask):
+    process = subprocess.Popen(
+        [os.path.join(workspace, PROGRAM_FOLDER, PROGRAM_NAME)], cwd=workspace,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
+    try:
+        stopped_by = wait_for_end(process.pid, deadline, stop_signals)
+    finally:
+        # Also after a good end: what the program left in its group ends here.
+        kill_group(process.pid)
+    if stopped_by is not None:
+        sys.exit(EXIT_SIGNAL_BASE + stopped_by)
+    return process.wait(timeout=REAP_SECONDS) == 0
+
+
+def wait_for_end(pid, deadline, stop_signals):
+    """Until the program ends or the time is up; returns the stop signal that came first, if one did."""
+    while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        received = signal.sigtimedwait(stop_signals | {signal.SIGCHLD}, left)
+        if received is not None and received.si_signo in stop_signals:
+            return received.si_signo
+    return None
+
+
+def kill_group(pid):
+    """Before the program is reaped: until then the number of the group is its own."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def tell_failure():
+    try:
+        if os.isatty(2):
+            os.write(2, FAILURE_LINE.encode())
+    except OSError:
+        pass
+
+
+def become(command, ignored):
+    # Python ignores these two from its start on, and an ignored signal stays ignored in the command.
+    for number in {signal.SIGPIPE, signal.SIGXFSZ} - ignored:
+        signal.signal(number, signal.SIG_DFL)
+    try:
+        os.execvp(command[0], command)
+    except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and error.errno == errno.ENOEXEC:
+            error = become_script(command) or error
+        # An empty name is a ValueError.
+        reason = getattr(error, "strerror", None) or "not a command name"
+        print(f"devenv: cannot run {command[0]!r}: {reason}", file=sys.stderr)
+        found = isinstance(error, OSError) and not isinstance(error, (FileNotFoundError, NotADirectoryError))
+        return EXIT_CANNOT_EXECUTE if found else EXIT_NOT_FOUND
+
+
+def become_script(command):
+    """A command file without a `#!` line runs through sh: the entry script alone does the same. Returns the error
+    when that cannot be done."""
+    try:
+        found = shutil.which(command[0])
+        if found:
+            os.execv("/bin/sh", ["/bin/sh", found, *command[1:]])
+    except (OSError, ValueError) as error:
+        return error
+    return None
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

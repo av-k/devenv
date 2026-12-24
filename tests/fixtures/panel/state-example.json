@@ -445,6 +445,7 @@
           "order": 0,
           "switch": {"id": "inbox", "on": true, "changed": false, "digest": null},
           "status": null,
+          "not_reported": null,
           "reports_left_out": false,
           "warnings": []
         },
@@ -474,6 +475,9 @@
               "reported": "2026-12-24T11:01:30Z"
             }
           ],
+          "not_reported": [
+            "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719"
+          ],
           "reports_left_out": false,
           "warnings": []
         },
@@ -492,6 +496,7 @@
             "digest": "b440f0f2e3fe79a06c03201637fd4497c625693bad8b39c627a6d8c6fd056d78"
           },
           "status": null,
+          "not_reported": null,
           "reports_left_out": false,
           "warnings": ["unknown key: run"]
         },
@@ -510,6 +515,10 @@
             "digest": "64c42ee2105541ece2dd9c3056812a881863b7b22b28ac8fca580f077b54960a"
           },
           "status": [],
+          "not_reported": [
+            "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+            "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719"
+          ],
           "reports_left_out": false,
           "warnings": []
         },
@@ -523,6 +532,7 @@
           "order": 9999,
           "switch": {"id": "old-tool", "on": false, "changed": true, "digest": null},
           "status": null,
+          "not_reported": null,
           "reports_left_out": false,
           "warnings": []
         }
