@@ -872,6 +872,9 @@ this example. It calls `devenvPanel.registerTab` once, while it loads:
 - Every selector of the style sheet starts with `[data-unit="<id>"]`.
 - `tests/test_panel_page_texts.py` checks the frame, the texts and the
   selectors, and that the script names nothing of the page but `devenvPanel`.
+- `tests/test_panel_page_behaviour.py` runs the scripts of the page in node, on a
+  small stand-in for the DOM: what a click sends, and what the page shows after
+  an error. A new part gets its cases in `tests/page/`.
 
 Units are code, so they come only from this repository. A file in the workspace,
 such as an add-on description, is always data.
@@ -922,6 +925,9 @@ The tests need no Docker:
 python3 tests/test_owner_ask.py
 for test in tests/test_panel_*.py; do python3 "$test" || break; done
 ```
+
+`tests/test_panel_page_behaviour.py` needs `node` on `PATH` and no package.
+Without `node` it is skipped, and then nothing checks what the page does.
 
 To look at the page on demo data, run
 `python3 tests/panel_demo_state.py EMPTY_FOLDER` and then the command it prints.
