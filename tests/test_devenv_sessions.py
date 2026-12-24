@@ -114,6 +114,7 @@ class SessionTests(unittest.TestCase):
         }
         self.env.update(
             PATH=f"{bin_dir}:{os.environ['PATH']}",
+            DEVENV_PANEL="off",  # the panel has tests of its own; these must not write below the real home folder
             TEST_DOCKER_STATE=str(self.state),
             TEST_PYTHON=sys.executable,
             TEST_SCRIPT=str(Path(__file__).resolve()),

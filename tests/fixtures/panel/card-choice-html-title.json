@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-e0a3b5c9",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "choice",
+  "title": "<img src=x onerror=alert(1)>",
+  "question": "A text of a session is shown as text: <img src=x onerror=alert(1)>",
+  "options": [
+    {
+      "label": "<img src=x onerror=alert(1)>",
+      "leads_to": "<img src=x onerror=alert(1)>"
+    },
+    {
+      "label": "Plain label",
+      "leads_to": "Plain text."
+    }
+  ],
+  "blocking": false,
+  "wake": "waiter"
+}

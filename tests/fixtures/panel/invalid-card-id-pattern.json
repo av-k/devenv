@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-3FA9C1D2",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "choice",
+  "title": "Which format for the saved files",
+  "question": "The saved files have an old format. What do we do in this change?",
+  "options": [
+    {
+      "label": "Keep the old format",
+      "leads_to": "No migration. The old files stay readable."
+    },
+    {
+      "label": "Move to the new format",
+      "leads_to": "One run over all files. It cannot read them back."
+    }
+  ],
+  "recommended": 1,
+  "undo": "Yes: the old files are not changed.",
+  "why_now": "The next step depends on it.",
+  "ticket": "TASK-12",
+  "details": "docs/TASK-12/OPTIONS.md",
+  "blocking": true,
+  "wake": "waiter"
+}

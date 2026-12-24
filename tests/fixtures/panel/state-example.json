@@ -1,0 +1,468 @@
+{
+  "format": 1,
+  "now": "2026-12-24T12:30:00Z",
+  "lang": "ru",
+  "workspace": {"path": "/home/dev/work/shop", "name": "shop"},
+  "switches": {"inbox": true},
+  "host_run_configured": true,
+  "sessions": [
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "name": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "role": "",
+      "started": "2026-12-24T12:03:01Z",
+      "connected": true,
+      "open_cards": 4
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "name": "devenv-shop-1a2b3c4d-codex-1",
+      "agent": "codex",
+      "role": "review checkout",
+      "started": "2026-12-24T12:10:05Z",
+      "connected": true,
+      "open_cards": 3
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-agy-1.20261224T110000Z.c0ffee01",
+      "name": "devenv-shop-1a2b3c4d-agy-1",
+      "agent": "agy",
+      "role": "",
+      "started": "2026-12-24T11:00:00Z",
+      "connected": false,
+      "open_cards": 1
+    }
+  ],
+  "cards": [
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "session": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "role": "",
+      "connected": true,
+      "id": "q-20261224T120512Z-3fa9c1d2",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "state": "open",
+      "later": false,
+      "waiting_seconds": 1488,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T120512Z-3fa9c1d2",
+        "created": "2026-12-24T12:05:12Z",
+        "kind": "choice",
+        "title": "How to keep the old click prices",
+        "question": "Old campaigns have no fixed click price.\nWhat do we do at the next billing run?",
+        "options": [
+          {"label": "Fix today's price", "leads_to": "One write per campaign. Customer bills do not change."},
+          {"label": "Use the price list", "leads_to": "No write. The price can change with a new price list."},
+          {"label": "Ask the product manager", "leads_to": "The task waits for the answer."}
+        ],
+        "recommended": 1,
+        "undo": "Yes: a separate script can remove the stored price.",
+        "blocking": true,
+        "why_now": "Two sessions wait for it.",
+        "ticket": "T-12",
+        "details": "docs/T-12-price-lock/OPTIONS.md",
+        "wake": "waiter"
+      },
+      "answer": null,
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "session": "devenv-shop-1a2b3c4d-codex-1",
+      "agent": "codex",
+      "role": "review checkout",
+      "connected": true,
+      "id": "q-20261224T121200Z-00aa11bb",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "state": "open",
+      "later": false,
+      "waiting_seconds": 1080,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T121200Z-00aa11bb",
+        "created": "2026-12-24T12:12:00Z",
+        "kind": "host-run",
+        "title": "Run the integration tests",
+        "question": "The tests need the containers on the host. Run the command in a host terminal.",
+        "script": "docs/T-7-reports/logs/itests-reports.sh",
+        "blocking": true,
+        "why_now": "Without this run the task does not reach the review.",
+        "ticket": "T-7",
+        "wake": "waiter"
+      },
+      "answer": null,
+      "host_command": "bash /home/dev/work/shop/.agents/hostrun/run.sh docs/T-7-reports/logs/itests-reports.sh"
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "session": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "role": "",
+      "connected": true,
+      "id": "q-20261224T121800Z-7c7c7c7c",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "state": "open",
+      "later": false,
+      "waiting_seconds": 720,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T121800Z-7c7c7c7c",
+        "created": "2026-12-24T12:18:00Z",
+        "kind": "stop",
+        "title": "Allow the commit",
+        "question": "The changes in frontend are ready and checked. Make the commit \"feat: T-9 new campaign header\"?",
+        "blocking": true,
+        "why_now": "The commit holds the pull request.",
+        "ticket": "T-9",
+        "details": "docs/T-9-redesign/CONTEXT.md",
+        "wake": "waiter"
+      },
+      "answer": null,
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "session": "devenv-shop-1a2b3c4d-codex-1",
+      "agent": "codex",
+      "role": "review checkout",
+      "connected": true,
+      "id": "q-20261224T122600Z-0badf00d",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "state": "open",
+      "later": true,
+      "waiting_seconds": 240,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T122600Z-0badf00d",
+        "created": "2026-12-24T12:26:00Z",
+        "kind": "confirm",
+        "title": "Remove the temporary collection in the test database",
+        "question": "After the check the collection reports_tmp is left, in the test database only. Remove it?",
+        "options": [
+          {"label": "Yes, remove it", "leads_to": "The test database is clean."},
+          {"label": "No, keep it", "leads_to": "The collection stays until the next load of the test data."}
+        ],
+        "undo": "No, but the data can be made again.",
+        "blocking": false,
+        "ticket": "T-7",
+        "wake": "next-message"
+      },
+      "answer": null,
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "session": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "role": "",
+      "connected": true,
+      "id": "q-20261224T122100Z-5e5e5e5e",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "state": "sent",
+      "later": false,
+      "waiting_seconds": 540,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T122100Z-5e5e5e5e",
+        "created": "2026-12-24T12:21:00Z",
+        "kind": "text",
+        "title": "<img src=x onerror=alert(1)>",
+        "question": "Write the German text of the button that offers to extend a campaign.",
+        "blocking": false,
+        "ticket": "T-9",
+        "wake": "waiter"
+      },
+      "answer": {
+        "format": 1,
+        "card": "q-20261224T122100Z-5e5e5e5e",
+        "card_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "answered": "2026-12-24T12:29:10Z",
+        "text": "Kampagne verlängern"
+      },
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "session": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "role": "",
+      "connected": true,
+      "id": "q-20261224T122300Z-a1a1a1a1",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "state": "changed",
+      "later": false,
+      "waiting_seconds": 420,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T122300Z-a1a1a1a1",
+        "created": "2026-12-24T12:23:00Z",
+        "kind": "note",
+        "title": "The staging check is over",
+        "question": "All three staging checks passed. Nothing to decide.",
+        "blocking": false,
+        "wake": "next-message"
+      },
+      "answer": {
+        "format": 1,
+        "card": "q-20261224T122300Z-a1a1a1a1",
+        "card_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "answered": "2026-12-24T12:24:00Z",
+        "seen": true
+      },
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "session": "devenv-shop-1a2b3c4d-codex-1",
+      "agent": "codex",
+      "role": "review checkout",
+      "connected": true,
+      "id": "q-20261224T122700Z-12ab34cd",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "state": "open",
+      "later": false,
+      "waiting_seconds": 180,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T122700Z-12ab34cd",
+        "created": "2026-12-24T12:27:00Z",
+        "kind": "host-run",
+        "title": "Seed the test database",
+        "question": "The test data is missing. Run the seed script on the host.",
+        "script": "docs/T-7-reports/logs/seed.sh",
+        "blocking": false,
+        "wake": "next-message"
+      },
+      "answer": null,
+      "host_command": null
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-agy-1.20261224T110000Z.c0ffee01",
+      "session": "devenv-shop-1a2b3c4d-agy-1",
+      "agent": "agy",
+      "role": "",
+      "connected": false,
+      "id": "q-20261224T111500Z-deadbeef",
+      "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+      "state": "not-connected",
+      "later": false,
+      "waiting_seconds": 4500,
+      "card": {
+        "format": 1,
+        "id": "q-20261224T111500Z-deadbeef",
+        "created": "2026-12-24T11:15:00Z",
+        "kind": "choice",
+        "title": "How often to retry the budget service",
+        "question": "The budget service sometimes answers with an error. What do we choose?",
+        "options": [
+          {"label": "Two retries", "leads_to": "A short failure is survived; the answer is at most 2 seconds slower."},
+          {"label": "No retries", "leads_to": "The error shows at once, and users see it more often."}
+        ],
+        "recommended": 1,
+        "undo": "Yes: it is one setting.",
+        "blocking": false,
+        "ticket": "T-12",
+        "wake": "waiter"
+      },
+      "answer": null,
+      "host_command": null
+    }
+  ],
+  "recent": [
+    {
+      "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
+      "session": "devenv-shop-1a2b3c4d-claude-1",
+      "agent": "claude",
+      "id": "q-20261224T120400Z-0f0f0f0f",
+      "reason": "taken",
+      "closed": "2026-12-24T12:11:30Z"
+    },
+    {
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "session": "devenv-shop-1a2b3c4d-codex-1",
+      "agent": "codex",
+      "id": "q-20261224T121100Z-abab0101",
+      "reason": "answered-in-chat",
+      "closed": "2026-12-24T12:15:00Z"
+    }
+  ],
+  "notices": [
+    {
+      "source": "session",
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "file": "cards/q-20261224T122900Z-ffff0000.json",
+      "problem": "invalid",
+      "errors": ["options: a text card must not have it"]
+    },
+    {
+      "source": "session",
+      "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
+      "file": "cards/notes.txt",
+      "problem": "bad-name",
+      "errors": []
+    },
+    {
+      "source": "workspace",
+      "start": "",
+      "file": ".agents/addons/inbox.conf",
+      "problem": "reserved-id",
+      "errors": []
+    }
+  ],
+  "board": {
+    "read_at": "2026-12-24T12:29:58Z",
+    "tickets_total": 72,
+    "tickets_without_state": 70,
+    "left_out": 0,
+    "stations": [
+      {
+        "id": "plan",
+        "items": [
+          {
+            "kind": "row",
+            "ticket": "devenv__workflow-improvements",
+            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+            "title": "OP-1. Slice S1 of the owner panel",
+            "state": "working",
+            "waiting": "",
+            "next": "The build plan, its Codex review, then the executors",
+            "evidence": "The owner's yes to D2: owner-panel-v1/PLAN.md section 7"
+          },
+          {
+            "kind": "ticket",
+            "ticket": "T-7-reports",
+            "file": "docs/T-7-reports/CONTEXT.md",
+            "title": "T-7-reports",
+            "state": "blocked",
+            "waiting": "host",
+            "next": "Give the owner the command for the integration tests.",
+            "evidence": ""
+          }
+        ]
+      },
+      {
+        "id": "review",
+        "items": [
+          {
+            "kind": "row",
+            "ticket": "devenv__workflow-improvements",
+            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+            "title": "OP-0. Plan after the owner's feedback",
+            "state": "review",
+            "waiting": "",
+            "next": "The owner decides D3 to D14, one at a time",
+            "evidence": "owner-panel-v1/PLAN.md section 7"
+          }
+        ]
+      },
+      {
+        "id": "checks",
+        "items": [
+          {
+            "kind": "row",
+            "ticket": "devenv__workflow-improvements",
+            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+            "title": "UX-5. Session self-test",
+            "state": "verifying",
+            "waiting": "",
+            "next": "A Codex and an agy session started by the launcher",
+            "evidence": "69 tests"
+          }
+        ]
+      },
+      {
+        "id": "owner",
+        "items": [
+          {
+            "kind": "waiting",
+            "ticket": "T-12-price-lock",
+            "file": "docs/T-12-price-lock/CONTEXT.md",
+            "title": "T-12-price-lock",
+            "state": "review",
+            "waiting": "owner",
+            "next": "owner: the answer about the old click prices",
+            "evidence": ""
+          }
+        ]
+      },
+      {
+        "id": "pr-ci",
+        "items": []
+      },
+      {
+        "id": "done",
+        "items": [],
+        "groups": [
+          {
+            "ticket": "devenv__workflow-improvements",
+            "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+            "count": 2,
+            "items": [
+              {
+                "kind": "row",
+                "ticket": "devenv__workflow-improvements",
+                "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                "title": "6. Memory clean-up",
+                "state": "done",
+                "waiting": "",
+                "next": "",
+                "evidence": "Item 6 row below"
+              },
+              {
+                "kind": "row",
+                "ticket": "devenv__workflow-improvements",
+                "file": "docs/devenv__workflow-improvements/CONTEXT.md",
+                "title": "6a. Ticket summary script",
+                "state": "done",
+                "waiting": "",
+                "next": "",
+                "evidence": "tickets-summary/"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "addons": [
+    {
+      "id": "inbox",
+      "source": "panel",
+      "title": {},
+      "what": {},
+      "agents": ["claude", "codex", "agy"],
+      "configured": {},
+      "order": 0,
+      "switch": {"id": "inbox", "on": true},
+      "warnings": []
+    },
+    {
+      "id": "selftest",
+      "source": "workspace",
+      "title": {"en": "Session self-test", "ru": "Самопроверка сессии"},
+      "what": {
+        "en": "Shows that the guard rails and the rules of a session are in place.",
+        "ru": "Показывает, что защита и правила в сессии на месте."
+      },
+      "agents": ["claude", "codex", "agy"],
+      "configured": {"en": "always there", "ru": "всегда доступно"},
+      "order": 20,
+      "switch": null,
+      "warnings": []
+    },
+    {
+      "id": "baseline",
+      "source": "workspace",
+      "title": {"en": "Baseline of owner load"},
+      "what": {"en": "Counts how much the agents write to the owner and how much the owner writes."},
+      "agents": ["claude"],
+      "configured": {"en": "on request"},
+      "order": 40,
+      "switch": null,
+      "warnings": ["unknown key: run"]
+    }
+  ]
+}

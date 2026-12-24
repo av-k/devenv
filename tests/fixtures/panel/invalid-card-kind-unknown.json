@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-91c8e2b7",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "poll",
+  "title": "The baseline tests are green",
+  "question": "All tests passed before the first change.",
+  "blocking": false,
+  "wake": "waiter"
+}

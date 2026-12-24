@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+"""Run with python3 tests/test_panel_state.py. What the panel reads from the state folder and writes into it. The
+folders are those that the launcher makes; the cards are written by hand, because a session can write anything."""
+
+import contextlib
+import datetime
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPOSITORY / "panel"))
+
+from devenv_panel import board, cards, state  # noqa: E402
+from panel_demo_state import FakeState  # noqa: E402
+
+EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
+CARD_ID = "q-20261224T120512Z-3fa9c1d2"
+NOW = datetime.datetime(2026, 12, 24, 12, 30, tzinfo=datetime.timezone.utc)
+SECRET = "SECRET-OF-THE-HOST"
+HANG_SECONDS = 20
+BOARD = {"read_at": "2026-12-24T12:30:00Z", "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
+         "stations": []}
+
+
+def example(name):
+    return json.loads((EXAMPLES / f"{name}.json").read_bytes())
+
+
+def card_id(number):
+    return f"q-20261224T120512Z-{number:08x}"
+
+
+@contextlib.contextmanager
+def must_end():
+    def stop(*_):
+        raise AssertionError("the call hangs")
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(HANG_SECONDS)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+class StateTestCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = FakeState(folder.name)
+        self.addCleanup(self.state.close)
+        self.session = self.state.start_session()
+        self.panel = self.new_panel()
+
+    def new_panel(self, **changes):
+        settings = {"read_board": lambda folder, now: BOARD, "read_addons": lambda folder, switches: ([], []),
+                    "now": lambda: NOW, **changes}
+        return state.Panel(str(self.state.folder), str(self.state.workspace), **settings)
+
+    def read(self):
+        with must_end():
+            return self.panel.read_state()
+
+    def put_card(self, name="card-choice", number=1, session=None, **changes):
+        """Returns the id."""
+        card = {**example(name), "id": card_id(number), **changes}
+        path = (session or self.session).cards / f"{card_id(number)}.json"
+        path.write_bytes(json.dumps(card).encode())
+        return card["id"]
+
+    def answer(self, card, session=None, **changes):
+        session = session or self.session
+        digest = cards.card_digest((session.cards / f"{card}.json").read_bytes())
+        content = {"choice": 1} if not changes.keys() & {"choice", "text", "seen"} else {}
+        self.panel.answer({"start": session.start, "card": card, "card_sha256": digest, **content, **changes})
+
+    def assert_refused(self, code, function, *arguments, **named):
+        with self.assertRaises(state.RequestRefused) as caught:
+            function(*arguments, **named)
+        self.assertEqual(caught.exception.code, code)
+
+    def assert_one_notice(self, file, problem):
+        """And that the bad file gave no card."""
+        read = self.read()
+        self.assertEqual([(notice["start"], notice["file"], notice["problem"]) for notice in read["notices"]],
+                         [(self.session.start, file, problem)])
+        self.assertEqual(read["cards"], [])
+        self.assertNotIn(SECRET, json.dumps(read))
+
+
+class RefusedFilesTest(StateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.session.cards / f"{CARD_ID}.json"
+        self.shown = f"cards/{CARD_ID}.json"
+        self.outside = self.state.root / "outside"
+
+    def test_should_refuse_a_card_that_is_a_symbolic_link(self):
+        self.outside.write_text(SECRET)
+        self.path.symlink_to(self.outside)
+        self.assert_one_notice(self.shown, "symbolic-link")
+
+    def test_should_refuse_a_card_that_is_a_fifo_without_waiting(self):
+        os.mkfifo(self.path)
+        self.assert_one_notice(self.shown, "not-a-regular-file")
+
+    def test_should_refuse_a_card_with_a_second_hard_link(self):
+        self.outside.write_bytes((EXAMPLES / "card-choice.json").read_bytes())
+        os.link(self.outside, self.path)
+        self.assert_one_notice(self.shown, "more-than-one-link")
+
+    def test_should_refuse_a_card_that_is_too_large(self):
+        self.path.write_text(SECRET * 10000)
+        self.assert_one_notice(self.shown, "too-large")
+
+    def test_should_refuse_a_card_that_is_not_json(self):
+        self.path.write_text(SECRET)
+        self.assert_one_notice(self.shown, "bad-json")
+
+    def test_should_refuse_a_card_that_is_nested_too_deeply(self):
+        self.path.write_text("[" * 30000)
+        self.assert_one_notice(self.shown, "bad-json")
+
+    def test_should_refuse_a_card_with_a_number_that_is_not_finite(self):
+        card = json.dumps({**example("card-choice"), "id": CARD_ID, "recommended": 1})
+        self.path.write_text(card.replace('"recommended": 1', '"recommended": 1e999'))
+        self.assert_one_notice(self.shown, "bad-json")
+
+    def test_should_refuse_an_invalid_card(self):
+        self.path.write_text(json.dumps({**example("card-choice"), "wake": SECRET}))
+        self.assert_one_notice(self.shown, "invalid")
+
+    def test_should_refuse_a_card_whose_id_is_not_its_file_name(self):
+        self.path.write_text(json.dumps({**example("card-choice"), "id": card_id(7)}))
+        self.assert_one_notice(self.shown, "invalid")
+
+    def test_should_refuse_a_wrong_file_name(self):
+        (self.session.cards / "notes.txt").write_text(SECRET)
+        self.assert_one_notice("cards/notes.txt", "bad-name")
+
+    def test_should_pass_over_a_name_that_starts_with_a_dot(self):
+        (self.session.cards / f".{CARD_ID}.json.tmp").write_text(SECRET)
+        self.assertEqual(self.read()["notices"], [])
+
+    def test_should_show_a_long_name_cut_and_without_control_characters(self):
+        (self.session.cards / ("\x1b[31m\n" + "x" * 200)).touch()
+        self.assert_one_notice("cards/\ufffd[31m\ufffd" + "x" * 114, "bad-name")
+
+    def test_should_show_a_name_that_is_not_utf8(self):
+        with open(os.fsencode(self.session.cards) + b"/\xff.json", "w"):
+            pass
+        self.assert_one_notice("cards/\ufffd.json", "bad-name")
+
+    def test_should_cut_the_errors_of_one_file(self):
+        self.path.write_text(json.dumps({**example("card-choice"), **{f"k{number}": 1 for number in range(500)}}))
+        self.assertEqual(len(self.read()["notices"][0]["errors"]), state.MAX_NOTICE_ERRORS + 1)
+
+
+class RefusedFoldersTest(StateTestCase):
+    def replace_by_link(self, folder):
+        outside = self.state.root / "outside"
+        folder.rename(outside)
+        folder.symlink_to(outside)
+
+    def test_should_refuse_cards_as_a_link(self):
+        self.put_card()
+        self.replace_by_link(self.session.cards)
+        self.assert_one_notice("cards", "symbolic-link")
+
+    def test_should_refuse_done_as_a_link(self):
+        self.replace_by_link(self.session.done)
+        self.assert_one_notice("done", "symbolic-link")
+
+    def test_should_refuse_requests_as_a_link(self):
+        self.put_card()
+        self.replace_by_link(self.session.requests)
+        self.assert_one_notice("requests", "symbolic-link")
+
+    def test_should_not_answer_a_card_behind_a_link(self):
+        card = self.put_card()
+        self.replace_by_link(self.session.cards)
+        self.assert_refused("no-such-card", self.answer, card)
+
+    def test_should_show_a_session_that_removed_its_folders(self):
+        self.session.cards.rmdir()
+        self.session.done.rmdir()
+        self.assertEqual(len(self.read()["sessions"]), 1)
+
+    def test_should_name_a_folder_with_a_thousand_names(self):
+        for number in range(1000):
+            (self.session.cards / f".{number}").touch()
+        self.assert_one_notice("cards", "too-many")
+
+    def test_should_read_at_most_a_hundred_cards(self):
+        for number in range(120):
+            self.put_card("card-note", number)
+        read = self.read()
+        self.assertEqual((len(read["cards"]), [notice["problem"] for notice in read["notices"]]), (100, ["too-many"]))
+
+    def test_should_keep_the_notices_of_one_session_from_pushing_out_the_others(self):
+        other = self.state.start_session("codex")
+        for number in range(200):
+            (self.session.cards / f"{number}").touch()
+        (other.cards / "notes.txt").touch()
+        starts = [notice["start"] for notice in self.read()["notices"]]
+        self.assertEqual((starts.count(self.session.start), starts.count(other.start)),
+                         (state.MAX_NOTICES_PER_SOURCE, 1))
+
+    def test_should_give_at_most_fifty_notices(self):
+        for number in range(8):
+            session = self.state.start_session("codex", number)
+            for name in range(20):
+                (session.cards / f"{name}").touch()
+        self.assertEqual(len(self.read()["notices"]), state.MAX_NOTICES)
+
+    def test_should_keep_no_descriptor_open(self):
+        self.put_card()
+        (self.session.cards / "notes.txt").touch()
+        before = len(os.listdir("/dev/fd"))
+        self.read()
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+
+class SessionsTest(StateTestCase):
+    def test_should_show_a_session_with_a_held_lock_as_connected(self):
+        self.assertTrue(self.read()["sessions"][0]["connected"])
+
+    def test_should_show_a_session_with_a_free_lock_as_not_connected(self):
+        self.put_card()
+        self.session.disconnect()
+        self.assertFalse(self.read()["sessions"][0]["connected"])
+
+    def test_should_leave_the_lock_free_after_the_test_of_it(self):
+        self.session.disconnect()
+        self.read()
+        self.session.connect()
+
+    def test_should_hide_a_session_that_is_not_connected_and_has_no_card(self):
+        self.session.disconnect()
+        self.assertEqual(self.read()["sessions"], [])
+
+    def test_should_not_show_a_folder_without_a_session_file(self):
+        (self.session.folder / "session").unlink()
+        self.put_card()
+        self.assertEqual(self.read()["sessions"], [])
+
+    def test_should_read_a_role_with_an_equals_sign(self):
+        session = self.state.start_session("codex", role="a=b 'c'")
+        roles = {entry["start"]: entry["role"] for entry in self.read()["sessions"]}
+        self.assertEqual(roles[session.start], "a=b 'c'")
+
+    def test_should_read_a_session_file_that_is_not_utf8(self):
+        with open(self.session.folder / "session", "ab") as stream:
+            stream.write(b"extra=\xff\n")
+        self.assertEqual(self.read()["sessions"][0]["agent"], "claude")
+
+    def test_should_work_without_any_session(self):
+        self.session.disconnect()
+        for path in (self.session.cards, self.session.done, self.session.requests, self.session.answers):
+            path.rmdir()
+        for name in ("session", "alive.lock"):
+            (self.session.folder / name).unlink()
+        self.session.folder.rmdir()
+        self.session.folder.parent.rmdir()
+        self.assertEqual(self.read()["sessions"], [])
+
+
+class CardsTest(StateTestCase):
+    def only_card(self):
+        entries = self.read()["cards"]
+        self.assertEqual(len(entries), 1)
+        return entries[0]
+
+    def test_should_show_a_new_card_as_open(self):
+        self.put_card()
+        self.assertEqual(self.only_card()["state"], "open")
+
+    def test_should_give_the_digest_of_the_card_file(self):
+        card = self.put_card()
+        digest = cards.card_digest((self.session.cards / f"{card}.json").read_bytes())
+        self.assertEqual(self.only_card()["sha256"], digest)
+
+    def test_should_show_an_answered_card_as_sent_with_its_answer(self):
+        self.answer(self.put_card())
+        entry = self.only_card()
+        self.assertEqual((entry["state"], entry["answer"]["choice"]), ("sent", 1))
+
+    def test_should_show_a_card_that_changed_after_its_answer_as_changed(self):
+        self.answer(self.put_card())
+        self.put_card(title="Another question")
+        self.assertEqual(self.only_card()["state"], "changed")
+
+    def test_should_show_every_card_of_a_lost_session_as_not_connected(self):
+        self.answer(self.put_card())
+        self.session.disconnect()
+        self.assertEqual(self.only_card()["state"], "not-connected")
+
+    def test_should_count_the_seconds_since_the_card_was_made(self):
+        self.put_card(created="2026-12-24T12:29:00Z")
+        self.assertEqual(self.only_card()["waiting_seconds"], 60)
+
+    def test_should_not_count_below_zero_for_a_card_from_the_future(self):
+        self.put_card(created="2030-01-01T00:00:00Z")
+        self.assertEqual(self.only_card()["waiting_seconds"], 0)
+
+    def test_should_give_no_host_command_without_a_template(self):
+        self.put_card("card-host-run")
+        self.assertIsNone(self.only_card()["host_command"])
+
+    def test_should_build_the_host_command_from_the_template(self):
+        self.panel = self.new_panel(host_run="run {workspace}/run.sh {script}")
+        self.put_card("card-host-run", script="docs/a/run.sh")
+        self.assertEqual(self.only_card()["host_command"], f"run {self.state.workspace}/run.sh docs/a/run.sh")
+
+    def test_should_quote_the_workspace_in_the_host_command(self):
+        self.panel = state.Panel(str(self.state.folder), "/tmp/a b;$(x)", host_run="cd {workspace} && {script}",
+                                 read_board=None, read_addons=None)
+        self.put_card("card-host-run", script="run.sh")
+        self.assertEqual(self.only_card()["host_command"], "cd '/tmp/a b;$(x)' && run.sh")
+
+    def test_should_give_no_host_command_for_another_kind(self):
+        self.panel = self.new_panel(host_run="{script}")
+        self.put_card("card-stop")
+        self.assertIsNone(self.only_card()["host_command"])
+
+
+class RecentTest(StateTestCase):
+    def put_note(self, number, minute=0, **changes):
+        note = {**example("closing-taken"), "card": card_id(number), "closed": f"2026-12-24T13:{minute:02d}:00Z"}
+        (self.session.done / f"{card_id(number)}.json").write_text(json.dumps({**note, **changes}))
+
+    def test_should_list_the_closing_notes_newest_first(self):
+        self.put_note(1, minute=5)
+        self.put_note(2, minute=9)
+        self.put_note(3, minute=7)
+        self.assertEqual([entry["id"] for entry in self.read()["recent"]], [card_id(2), card_id(3), card_id(1)])
+
+    def test_should_list_at_most_twenty_notes_of_a_session(self):
+        for number in range(30):
+            self.put_note(number, minute=number)
+        self.assertEqual(len(self.read()["recent"]), 20)
+
+    def test_should_refuse_a_note_for_another_card(self):
+        self.put_note(1, card=card_id(2))
+        self.assert_one_notice(f"done/{card_id(1)}.json", "invalid")
+
+
+class AnswerTest(StateTestCase):
+    def answer_file(self, card):
+        return self.session.answers / f"{card}.json"
+
+    def test_should_write_an_answer_that_fits_the_card(self):
+        card = self.put_card()
+        self.answer(card, choice=2, text="and log it")
+        raw = (self.session.cards / f"{card}.json").read_bytes()
+        written = json.loads(self.answer_file(card).read_bytes())
+        _, errors = cards.validate_answer(written, json.loads(raw))
+        self.assertEqual((errors, written["card_sha256"]), ([], cards.card_digest(raw)))
+
+    def test_should_write_an_answer_that_only_the_owner_can_read(self):
+        card = self.put_card()
+        self.answer(card)
+        self.assertEqual(stat.S_IMODE(self.answer_file(card).stat().st_mode), 0o600)
+
+    def test_should_leave_no_other_file_in_the_answers(self):
+        card = self.put_card()
+        self.answer(card)
+        self.assertEqual(os.listdir(self.session.answers), [f"{card}.json"])
+
+    def test_should_refuse_a_second_answer(self):
+        card = self.put_card()
+        self.answer(card, choice=1)
+        self.assert_refused("already-answered", self.answer, card, choice=2)
+
+    def test_should_keep_the_first_answer(self):
+        card = self.put_card()
+        self.answer(card, choice=1)
+        with contextlib.suppress(state.RequestRefused):
+            self.answer(card, choice=2)
+        self.assertEqual(json.loads(self.answer_file(card).read_bytes())["choice"], 1)
+
+    def test_should_refuse_the_digest_of_another_card(self):
+        self.assert_refused("card-changed", self.answer, self.put_card(), card_sha256="0" * 64)
+
+    def test_should_refuse_the_kinds_that_take_no_answer(self):
+        for number, kind in enumerate(("stop", "host-run")):
+            with self.subTest(kind=kind):
+                self.assert_refused("not-answerable", self.answer, self.put_card(f"card-{kind}", number), text="yes")
+
+    def test_should_refuse_a_session_that_is_not_connected(self):
+        card = self.put_card()
+        self.session.disconnect()
+        self.assert_refused("session-not-connected", self.answer, card)
+
+    def test_should_refuse_a_card_that_is_gone(self):
+        request = {"start": self.session.start, "card": CARD_ID, "card_sha256": "0" * 64, "choice": 1}
+        self.assert_refused("no-such-card", self.panel.answer, request)
+
+    def test_should_refuse_a_start_folder_that_is_not_there(self):
+        card = self.put_card()
+        other = self.session.start.replace("claude", "codex")
+        self.assert_refused("no-such-card", self.answer, card, start=other)
+
+    def test_should_refuse_a_path_as_the_start_folder(self):
+        card = self.put_card()
+        for start in ("../sessions/" + self.session.start, "/", "..", self.session.start + "/", 1, None):
+            with self.subTest(start=start):
+                self.assert_refused("bad-request", self.answer, card, start=start)
+
+    def test_should_refuse_content_that_does_not_fit_the_card(self):
+        card = self.put_card()
+        for content in ({"choice": 9}, {"choice": True}, {"choice": "1"}, {"text": ""}, {"text": "a\nb"},
+                        {"seen": True}, {"choice": 1, "extra": 1}, {"choice": 1, "choice_label": "x"}):
+            with self.subTest(content=content):
+                self.assert_refused("bad-request", self.answer, card, **content)
+
+    def test_should_take_seen_for_a_note(self):
+        card = self.put_card("card-note")
+        self.answer(card, seen=True)
+        self.assertTrue(json.loads(self.answer_file(card).read_bytes())["seen"])
+
+
+class AnswerFileTest(StateTestCase):
+    """What the state gives for an answer file as it lies on the disk."""
+
+    def answer_file(self, card):
+        return self.session.answers / f"{card}.json"
+
+    def write_by_hand(self, card, members):
+        digest = cards.card_digest((self.session.cards / f"{card}.json").read_bytes())
+        self.answer_file(card).write_text(f'{{"format":1,"card":"{card}","card_sha256":"{digest}",'
+                                          f'"answered":"2026-12-24T12:00:00Z",{members}}}')
+
+    def state_and_answer(self):
+        entry = self.read()["cards"][0]
+        return entry["state"], entry["answer"]
+
+    def test_should_give_nothing_of_an_answer_file_that_does_not_pass_the_checks(self):
+        card = self.put_card()
+        self.write_by_hand(card, f'"text":"yes","extra":"{SECRET}"')
+        self.assertEqual(self.state_and_answer(), ("changed", None))
+
+    def test_should_give_the_checked_answer_and_not_the_object_of_the_file(self):
+        self.write_by_hand(self.put_card(), '"text":"  yes  "')
+        self.assertEqual(self.state_and_answer()[1]["text"], "yes")
+
+    def test_should_give_no_answer_for_a_number_that_is_not_finite(self):
+        self.write_by_hand(self.put_card(), '"text":1e999')
+        self.assertEqual(self.state_and_answer(), ("changed", None))
+
+    def answer_with_second_name(self, name):
+        """An answered card whose answer file has a second hard link under `name`. Returns the card id."""
+        card = self.put_card()
+        self.answer(card)
+        os.link(self.answer_file(card), self.session.answers / name.format(card=card))
+        return card
+
+    def names(self):
+        return sorted(os.listdir(self.session.answers))
+
+    def test_should_show_an_answer_that_kept_its_temporary_name_as_sent(self):
+        self.answer_with_second_name(".{card}.json.0123456789abcdef.tmp")
+        self.assertEqual(self.state_and_answer()[0], "sent")
+
+    def test_should_remove_the_temporary_name_of_an_answer(self):
+        card = self.answer_with_second_name(".{card}.json.0123456789abcdef.tmp")
+        self.read()
+        self.assertEqual(self.names(), [f"{card}.json"])
+
+    def test_should_refuse_a_second_answer_and_remove_the_temporary_name(self):
+        card = self.answer_with_second_name(".{card}.json.0123456789abcdef.tmp")
+        self.assert_refused("already-answered", self.answer, card, choice=2)
+        self.assertEqual(self.names(), [f"{card}.json"])
+
+    def test_should_leave_a_second_name_of_another_form(self):
+        card = self.answer_with_second_name("copy.json")
+        self.assertEqual((self.state_and_answer(), self.names()),
+                         (("changed", None), ["copy.json", f"{card}.json"]))
+
+    def test_should_leave_a_second_name_that_the_panel_does_not_make(self):
+        card = self.answer_with_second_name(".{card}.json.backup.tmp")
+        self.assertEqual((self.state_and_answer(), self.names()),
+                         (("changed", None), [f".{card}.json.backup.tmp", f"{card}.json"]))
+
+    def test_should_leave_a_temporary_name_of_another_file(self):
+        card = self.answer_with_second_name("copy.json")
+        other = f".{card}.json.fedcba9876543210.tmp"
+        (self.session.answers / other).touch()
+        self.read()
+        self.assertEqual(self.names(), [other, "copy.json", f"{card}.json"])
+
+
+class LaterTest(StateTestCase):
+    def mark(self, card, later=True):
+        self.panel.set_later({"start": self.session.start, "card": card, "later": later})
+
+    def marked(self):
+        return [entry["id"] for entry in self.read()["cards"] if entry["later"]]
+
+    def test_should_put_a_card_off(self):
+        self.put_card(number=1)
+        self.mark(self.put_card(number=2))
+        self.assertEqual(self.marked(), [card_id(2)])
+
+    def test_should_take_the_mark_back(self):
+        card = self.put_card()
+        self.mark(card)
+        self.mark(card, later=False)
+        self.assertEqual(self.marked(), [])
+
+    def test_should_drop_the_marks_of_cards_that_are_gone(self):
+        gone, stays = self.put_card(number=1), self.put_card(number=2)
+        self.mark(gone)
+        (self.session.cards / f"{gone}.json").unlink()
+        self.mark(stays)
+        written = json.loads((self.state.folder / "owner" / "later.json").read_bytes())
+        self.assertEqual(written["later"], [{"start": self.session.start, "card": stays}])
+
+    def test_should_refuse_a_card_that_is_gone(self):
+        self.assert_refused("no-such-card", self.mark, CARD_ID)
+
+    def test_should_refuse_a_mark_that_is_not_a_boolean(self):
+        self.assert_refused("bad-request", self.mark, self.put_card(), later=1)
+
+
+class SwitchTest(StateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.file = self.state.folder / "settings" / "addons.json"
+
+    def inbox(self):
+        return self.read()["switches"]["inbox"]
+
+    def test_should_be_on_without_a_settings_file(self):
+        self.assertTrue(self.inbox())
+
+    def test_should_turn_off_and_on(self):
+        self.panel.set_switch({"id": "inbox", "on": False})
+        off = self.inbox()
+        self.panel.set_switch({"id": "inbox", "on": True})
+        self.assertEqual((off, self.inbox()), (False, True))
+
+    def test_should_write_the_settings_that_owner_ask_reads(self):
+        self.panel.set_switch({"id": "inbox", "on": False})
+        self.assertEqual(json.loads(self.file.read_bytes()), {"format": 1, "switches": {"inbox": False}})
+
+    def test_should_be_off_when_owner_ask_cannot_read_the_settings(self):
+        for content in ("{", '{"switches": 1}', '{"switches": {"inbox": 1}}'):
+            with self.subTest(content=content):
+                self.file.write_text(content)
+                self.assertFalse(self.inbox())
+
+    def test_should_refuse_an_unknown_switch(self):
+        self.assert_refused("no-such-switch", self.panel.set_switch, {"id": "selftest", "on": True})
+
+    def test_should_refuse_a_value_that_is_not_a_boolean(self):
+        self.assert_refused("bad-request", self.panel.set_switch, {"id": "inbox", "on": 1})
+
+
+class WorkspaceTest(StateTestCase):
+    def test_should_give_the_readers_an_open_workspace_folder(self):
+        (self.state.workspace / "marker").touch()
+        seen = []
+        self.panel = self.new_panel(read_board=lambda folder, now: seen.append((os.listdir(folder), now)) or BOARD)
+        self.read()
+        self.assertEqual(seen, [(["marker"], NOW)])
+
+    def test_should_show_the_cards_when_the_board_cannot_be_read(self):
+        def fail(folder, now):
+            raise RuntimeError(SECRET)
+        self.panel = self.new_panel(read_board=fail)
+        self.put_card()
+        with contextlib.redirect_stderr(io.StringIO()):
+            read = self.read()
+        self.assertEqual((len(read["cards"]), [notice["file"] for notice in read["notices"]]), (1, ["docs"]))
+
+
+class EncodeStateTest(StateTestCase):
+    def test_should_leave_out_cards_from_the_end_over_the_size_bound(self):
+        for number in range(20):
+            self.put_card(number=number)
+        read = self.read()
+        most = len(state.to_json(read)) // 2
+        encoded = state.encode_state(read, most_bytes=most)
+        kept = json.loads(encoded)
+        self.assertLessEqual(len(encoded), most)
+        self.assertEqual(kept["cards"], read["cards"][:len(kept["cards"])])
+        self.assertGreater(len(kept["cards"]), 5)
+        self.assertEqual(kept["notices"][-1]["problem"], "cut")
+
+    def test_should_keep_a_card_that_fits_to_the_byte(self):
+        for number in range(2):
+            self.put_card(number=number)
+        read = self.read()
+        with_one_card = state.encode_state(read, most_bytes=len(state.to_json(read)) - 1)
+        again = json.loads(state.encode_state(read, most_bytes=len(with_one_card)))
+        self.assertEqual(len(again["cards"]), 1)
+
+    def test_should_keep_the_cards_of_a_quiet_session_when_another_one_floods_the_page(self):
+        quiet = self.state.start_session("codex")
+        for number in range(50):
+            self.put_card(number=number)
+        self.put_card(number=99, session=quiet)
+        read = self.read()
+        kept = json.loads(state.encode_state(read, most_bytes=len(state.to_json(read)) // 4))
+        self.assertIn(quiet.start, [entry["start"] for entry in kept["cards"]])
+
+    def test_should_drop_a_board_that_is_too_large_and_keep_the_cards(self):
+        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * 5000]})
+        self.put_card()
+        kept = json.loads(state.encode_state(self.read(), most_board_bytes=4000))
+        self.assertEqual((len(kept["cards"]), kept["notices"][-1]["file"]), (1, "docs"))
+
+    def test_should_drop_a_board_over_512_kib(self):
+        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * (512 * 1024)]})
+        kept = json.loads(state.encode_state(self.read()))
+        self.assertEqual(kept["board"]["stations"][0], {"id": "plan", "items": []})
+
+    def test_should_drop_the_board_reader_s_items_before_the_panel_drops_the_board(self):
+        self.assertLess(board.MOST_BOARD_BYTES, state.MAX_BOARD_BYTES)
+
+    def large_state(self):
+        """A state whose recent cards, board and add-ons of the workspace are each 5000 bytes."""
+        addons = [{"source": "panel", "id": "inbox"}, {"source": "workspace", "id": "x" * 5000}]
+        self.panel = self.new_panel(read_board=lambda folder, now: {**BOARD, "stations": ["x" * 5000]},
+                                    read_addons=lambda folder, switches: (addons, []))
+        self.put_card()
+        return {**self.read(), "recent": ["x" * 5000]}
+
+    def test_should_drop_the_rest_of_the_page_when_dropping_cards_is_not_enough(self):
+        encoded = state.encode_state(self.large_state(), most_bytes=4000)
+        kept = json.loads(encoded)
+        self.assertLessEqual(len(encoded), 4000)
+        self.assertEqual((kept["recent"], kept["board"]["stations"][0]["items"], kept["addons"]),
+                         ([], [], [{"source": "panel", "id": "inbox"}]))
+        self.assertEqual([(notice["source"], notice["problem"]) for notice in kept["notices"]],
+                         [("session", "cut"), ("workspace", "cut")])
+
+    def test_should_stay_under_the_size_bound_with_a_thousand_sessions(self):
+        read = self.read()
+        note = {"start": self.session.start, "session": self.session.name, "agent": "claude", "id": CARD_ID,
+                "reason": "taken", "closed": "2026-12-24T13:00:00Z"}
+        read = {**read, "sessions": read["sessions"] * 1000, "recent": [note] * 20000}
+        self.assertGreater(len(state.to_json(read)), state.MAX_STATE_BYTES)
+        self.assertLessEqual(len(state.encode_state(read)), state.MAX_STATE_BYTES)
+
+    def test_should_leave_out_sessions_when_nothing_else_is_left_to_cut(self):
+        read = self.read()
+        read["sessions"] *= 40
+        encoded = state.encode_state(read, most_bytes=4000)
+        self.assertLessEqual(len(encoded), 4000)
+        self.assertLess(len(json.loads(encoded)["sessions"]), 40)
+
+    def test_should_refuse_to_write_a_number_that_is_not_json(self):
+        with self.assertRaises(ValueError):
+            state.to_json({"number": float("inf")})
+
+    def test_should_encode_a_path_that_is_not_utf8(self):
+        self.assertEqual(json.loads(state.to_json({"path": "a\udcff"})), {"path": "a\udcff"})
+
+
+class ManySessionsTest(StateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.session.disconnect()
+
+    def add_session(self, connected=False, **changes):
+        """A session that the page lists: it is connected, or it has a card."""
+        session = self.state.start_session(connected=connected, **changes)
+        if not connected:
+            self.put_card("card-note", session=session)
+        return session
+
+    def put_note(self, session, minute):
+        note = {**example("closing-taken"), "card": card_id(minute), "closed": f"2026-12-24T13:{minute:02d}:00Z"}
+        (session.done / f"{card_id(minute)}.json").write_text(json.dumps(note))
+
+    def shown(self):
+        return [entry["start"] for entry in self.read()["sessions"]]
+
+    def too_many_notices(self):
+        return [notice for notice in self.read()["notices"] if notice["file"] == "sessions"]
+
+    def test_should_list_the_fifty_newest_notes_of_all_sessions(self):
+        for minute in range(60):
+            self.put_note(self.add_session(), minute)
+        closed = [entry["closed"] for entry in self.read()["recent"]]
+        self.assertEqual((len(closed), closed[0], closed[-1]),
+                         (50, "2026-12-24T13:59:00Z", "2026-12-24T13:10:00Z"))
+
+    def test_should_show_two_hundred_sessions_and_say_that_there_are_more(self):
+        for _ in range(201):
+            self.add_session()
+        self.assertEqual((len(self.shown()), [notice["problem"] for notice in self.too_many_notices()]),
+                         (200, ["too-many"]))
+
+    def test_should_keep_the_connected_sessions_and_then_the_newest_ones(self):
+        connected = self.add_session(connected=True)
+        self.add_session()
+        newest = self.add_session()
+        with mock.patch.object(state, "MAX_SESSIONS_SHOWN", 2):
+            self.assertEqual(self.shown(), [connected.start, newest.start])
+
+    def test_should_show_no_card_of_a_session_that_is_left_out(self):
+        self.add_session()
+        newest = self.add_session()
+        with mock.patch.object(state, "MAX_SESSIONS_SHOWN", 1):
+            self.assertEqual([entry["start"] for entry in self.read()["cards"]], [newest.start])
+
+    def test_should_say_once_that_there_are_too_many_sessions(self):
+        for _ in range(3):
+            self.add_session()
+        with mock.patch.object(state, "MAX_SESSIONS_SHOWN", 1), mock.patch.object(state, "MAX_STARTS_READ", 2):
+            self.assertEqual(len(self.too_many_notices()), 1)
+
+    def test_should_cut_a_long_value_of_the_session_file(self):
+        self.add_session(connected=True, role="r" * 1000)
+        self.assertEqual(self.read()["sessions"][0]["role"], "r" * 300)
+
+
+FIELD_NOT_ALONE = "a field must stand outside quotes and not behind a backslash: the panel quotes the values itself"
+
+
+class HostRunTemplateTest(unittest.TestCase):
+    def test_should_refuse_a_field_inside_quotes(self):
+        for template in ('cd "{workspace}" && bash {script}', "bash '{script}'", 'echo "a {script}"'):
+            with self.subTest(template=template):
+                self.assertEqual(state.host_run_template_error(template), FIELD_NOT_ALONE)
+
+    def test_should_refuse_a_field_behind_a_backslash(self):
+        for template in ("bash \\{script}", 'bash "\\{script}"', "cd \\{workspace} && bash {script}"):
+            with self.subTest(template=template):
+                self.assertEqual(state.host_run_template_error(template), FIELD_NOT_ALONE)
+
+    def test_should_refuse_a_command_substitution(self):
+        for template in ('cd "$(realpath "{workspace}")" && bash {script}',
+                         'cd "$(realpath {workspace})" && bash {script}', "bash `which run` {script}"):
+            with self.subTest(template=template):
+                self.assertIn("no command substitution", state.host_run_template_error(template))
+
+    def test_should_take_fields_outside_quotes(self):
+        for template in ("cd {workspace} && bash {script}", "bash {script} 'a b'", 'echo "a b" && bash {script}',
+                         'bash {script} \\"', 'echo \\" {script}', 'echo "\\"" {script}'):
+            with self.subTest(template=template):
+                self.assertIsNone(state.host_run_template_error(template))
+
+
+if __name__ == "__main__":
+    unittest.main()

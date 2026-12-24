@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-7e1d0b93",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "text",
+  "title": "Name of the new report",
+  "question": "What should the new report be called?\nThe name is shown in the menu.",
+  "wake": "next-message",
+  "blocking": true
+}

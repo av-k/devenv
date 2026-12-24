@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-d4a67c31",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "stop",
+  "title": "Permission to push the branch",
+  "question": "The branch is ready. Say in the terminal whether it may be pushed.",
+  "blocking": true,
+  "wake": "waiter"
+}

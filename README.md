@@ -22,7 +22,9 @@ that is fine. The times it is not are expensive.
 This puts a boundary around the agent instead of relying on it to stay
 in bounds:
 
-- **Filesystem** — only the launch directory is mounted. Nothing else exists.
+- **Filesystem** — only the launch directory is mounted, and three folders of
+  the [owner panel](#the-owner-panel) with this session's own questions and
+  answers. Nothing else exists.
 - **Privileges** — no root, no sudo binary in the image.
 - **Network** — outbound traffic restricted to hosts you list.
 - **Versions** — fixed in the image, so `devenv --update` is the only thing
@@ -35,7 +37,7 @@ in bounds:
 ## Requirements
 
 Docker and bash. Directory locking uses `flock` on Linux or the system Perl
-on macOS.
+on macOS. `devenv panel` also needs `python3` 3.9 or newer on the host.
 
 On Windows, use WSL2 with Docker CE **inside the distribution** rather than
 Docker Desktop, so `wsl --shutdown` returns the machine to zero background
@@ -81,6 +83,7 @@ devenv codex
 devenv agy
 devenv                 # shell with all three agent credential volumes
 devenv bash            # shell without agent credential volumes
+devenv panel           # answer the sessions' questions in a browser, see The owner panel
 ```
 
 First run of each agent prompts for login. Credentials are stored in Docker
@@ -432,6 +435,298 @@ This is a guard against mistakes, not a security boundary. It does not stop:
   clean merge commit that `git rebase -r` makes again;
 - a line typed in the editor of `git commit --no-verify`: no hook runs after
   the editor.
+
+---
+
+## The owner panel
+
+With several sessions running, each question waits in its own terminal. The
+owner panel is one local web page with the questions of all sessions of one
+directory. A session puts an *ask card* on it, you answer there, and the session
+takes the answer. The panel runs on your host and only you can open it.
+
+```bash
+cd ~/projects/shop
+devenv panel       # one terminal: prints an address, open it in a browser
+devenv claude      # other terminals: sessions, started as usual
+```
+
+`devenv panel` needs `python3` 3.9 or newer on the host, and no Docker. Run it
+in the same directory as the sessions, because each directory has its own
+panel. `devenv -- panel` runs a command named `panel` in the container instead.
+A session started by an older launcher is not listed. A session on an image
+built before the panel is listed, but it has no `owner-ask` and sends no cards:
+run `devenv --build`, with the same `--with` flags if you use add-ons.
+
+The printed address is `http://127.0.0.1:8377/#t=<token>`. Each start makes a
+new token, so open the new address after a restart. `--port N` picks another
+port. A second panel cannot use a port that is taken.
+
+### What you see
+
+The page has three tabs: **Inbox** (the cards), **Conveyor** (the state of the
+tickets) and **Add-ons** (tool descriptions, one switch, and *notices* about
+files the panel could not use). Blocking cards come first, and within them the
+oldest. A list at the side shows the sessions, with their `--role`.
+
+Answering takes two steps, so one wrong click sends nothing. First choose an
+option or type your own answer. Then press the send button, which names what it
+will send. The keys ↑, ↓, `1`–`4` and Enter do the same. An answer cannot be
+changed on the page. **Later** moves a card to its own group, and you can take
+it back; a `stop` card has no such button. The session is not told.
+
+| Kind | What you do on the page |
+| --- | --- |
+| `choice` | Pick one of 2 to 4 options, or write your own text, or both |
+| `confirm` | The same, with exactly 2 options |
+| `text` | Write a text |
+| `note` | Press **Seen** |
+| `host-run` | Run a script on the host. The page shows the script, or a command to copy (see `DEVENV_PANEL_HOST_RUN`). No answer is sent |
+| `stop` | Answer in the terminal of the session. No answer is sent |
+
+On the page a card can be in one of these states:
+
+| State | Meaning |
+| --- | --- |
+| open | Waits for you |
+| sent | You answered and the session has not taken the answer yet. After that the card moves to the recent cards |
+| changed | The session rewrote the card after your answer, so the answer does not count. Answer in the terminal |
+| connection lost | The session is gone, so nothing can be sent to it |
+
+If the panel itself stops answering, the page says so and keeps the last state
+it got.
+
+The switch **Questions on the panel** on the Add-ons tab is on by default. When
+it is off, `owner-ask` refuses new cards and agents have to ask in the terminal.
+You can still answer the cards that are open.
+
+`--lang ru` shows the page in Russian; English is the default, and the only
+other language. The theme buttons choose system, light or dark.
+
+### How a session asks
+
+The image has a command, `owner-ask`:
+
+| Command | What it does |
+| --- | --- |
+| `owner-ask status` | Says whether cards can go to the panel |
+| `owner-ask submit [FILE]` | Puts a card on the panel, from a file or from stdin, and prints its id |
+| `owner-ask wait ID [--timeout SECONDS]` | Waits for the answer to one card; 3600 seconds by default |
+| `owner-ask check` | Takes the answers that are there, without waiting |
+| `owner-ask close ID --reason REASON` | Closes a card; the reason is `answered-in-chat` or `withdrawn` |
+| `owner-ask list` | Lists the cards of this session |
+
+A card is one JSON object. `kind`, `title`, `question`, `blocking` and `wake`
+are required. `wake` is `waiter` or `next-message`; with `next-message` the page
+tells you that the session sees the answer only at your next message to it.
+`choice` and `confirm` need `options`, each with a `label` and `leads_to` (what
+happens then). `host-run` needs `script`, a relative path to a `.sh` file.
+`recommended` (an option number), `undo`, `why_now`, `ticket` and `details` are
+optional. Leave out `format`, `id` and `created`: `owner-ask` sets them.
+
+```bash
+owner-ask submit <<'EOF'
+{
+  "kind": "choice",
+  "title": "Which format for the saved files",
+  "question": "The saved files have an old format. What do we do?",
+  "options": [
+    {"label": "Keep the old format", "leads_to": "No migration."},
+    {"label": "Move to the new one", "leads_to": "One run over all files."}
+  ],
+  "recommended": 1,
+  "ticket": "T-12",
+  "blocking": true,
+  "wake": "waiter"
+}
+EOF
+```
+
+The first line of the output is the id, for example
+`q-20261224T120512Z-3fa9c1d2`. Then the session waits, usually as a background
+task:
+
+```bash
+owner-ask wait q-20261224T120512Z-3fa9c1d2
+```
+
+`wait` prints the choice and the text, and closes the card. With every answer it
+also prints:
+
+> This is the owner's choice among the options of this card. Use it inside the
+> task you already have. It is no permission for a commit, a push, a merge, a
+> deploy, an install or a write to an outside system: ask for those in the
+> terminal. If the text changes the scope of the task or goes against a rule,
+> ask in the terminal too.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. `check` also ends with 0 when there is no new answer |
+| 1 | A file could not be read or written |
+| 2 | The card was refused, or the command line is wrong |
+| 3 | No panel for this card: the session has none, the switch is off or unreadable, or 100 cards are open. Ask in the terminal |
+| 5 | No such card |
+| 124 | No answer in time; the card stays open |
+| 130 | Interrupted |
+
+This README documents the tool only. The launcher does not tell an agent when to
+use it. That is a rule of your workspace, for example in its `AGENTS.md`.
+
+### Settings
+
+Set these in your shell or in `.env.local` next to the launcher. The launcher
+runs that file as shell code, so a plain assignment there replaces the value
+from your shell.
+
+| Variable | Effect |
+| --- | --- |
+| `DEVENV_PANEL` | `off` starts a session without the panel |
+| `DEVENV_PANEL_STATE` | The state folder. Default: `${XDG_STATE_HOME:-$HOME/.local/state}/devenv-panel` |
+| `DEVENV_PANEL_LANG` | The language of the page, like `--lang` |
+| `DEVENV_PANEL_HOST_RUN` | The command shown on a `host-run` card |
+
+A state folder path must not contain `..`.
+
+The template must contain `{script}`. It may contain `{workspace}` and no other
+braces:
+
+```bash
+DEVENV_PANEL_HOST_RUN='cd {workspace} && bash {script}'
+```
+
+Keep both fields outside quotes and without a backslash before them: the panel
+quotes the values itself. The template takes no command substitution (`$(...)`
+or backquotes).
+
+### Where the state lives
+
+```
+<state folder>/
+  shop-1a2b3c4d/                 one per directory: its name and a checksum
+    settings/addons.json         the switch
+    owner/later.json             the cards you put off
+    sessions/<start>/            one per session start
+      session                    name, agent, role and more
+      alive.lock
+      requests/cards/            open cards
+      requests/done/             notes about closed cards
+      answers/                   your answers
+```
+
+A session gets three of these folders under `/run/devenv/panel`: its own
+`requests` read-write, its own `answers` read-only, and the `settings` of the
+directory read-only. It does not see the cards of other sessions there. The
+launcher holds a lock on `alive.lock` for as long as the docker client of the
+session lives. The panel only tries that lock: if it is taken, the session is
+connected. Old start folders are not removed yet.
+
+If the launcher cannot set this up, it prints why, and the session starts
+without the panel.
+
+### The Conveyor
+
+The Conveyor reads `docs/<folder>/CONTEXT.md`. It uses the topmost status block,
+written as a quote, and the first table under `## Work` if there is one:
+
+```markdown
+> **Status (2026-12-24)**
+>
+> - **State.** review: the pull request is open
+> - **Waiting for.** owner: one answer about prices
+> - **Next.** The merge
+
+## Work
+
+| Item | State | Next | Evidence |
+| --- | --- | --- | --- |
+| Lock the price | verifying | Run the tests | docs/T-12/logs/check.log |
+```
+
+| Column | What goes there |
+| --- | --- |
+| Plan and build | State `ready`, `working` or `blocked` |
+| Review | State `review` |
+| Checks | State `verifying` |
+| Owner | `Waiting for` starts with `owner` |
+| PR and CI | `Waiting for` starts with `ci` |
+| Done | State `done` |
+
+When the table has a `State` column, its rows are placed instead of the ticket.
+A row without a known state is left out. **Owner** and **PR and CI** hold one
+extra item for the ticket. A file without a known `State` in its status block is
+counted on the tab and not shown.
+
+### Add-on descriptions
+
+The Add-ons tab can also describe the tools of your workspace. These are not the
+image [add-ons](#add-ons) of `--with`. Each file is
+`.agents/addons/<id>.conf`, for example `.agents/addons/selftest.conf`:
+
+```ini
+# lines of key=value
+title=Session self-test
+what=Checks that the rules of a session are in place. It changes nothing.
+agents=claude,codex,agy
+configured=always there
+order=20
+```
+
+`title`, `what` and `configured` are free text; each takes a Russian variant,
+such as `title.ru`. `agents` is a list of `claude`, `codex` and `agy`. `order` is
+a number from 0 to 9999, 1000 by default. The id is made of lowercase letters,
+digits and `-`; `inbox` is taken by the panel. The files are text only: they add
+no switch and no command, and nothing runs or sources them.
+
+### What holds and what does not
+
+What holds:
+
+- Of the panel's folders, a session can write only its own `requests`. Answers
+  and settings are read-only for it.
+- An answer names the SHA-256 of the card file. If the card changes, the answer
+  is void.
+- A session can write the files the panel reads, so the panel follows no link in
+  them, waits for no FIFO, and limits every read and listing. A refused card,
+  answer or add-on file becomes a notice without its content.
+- The server listens on `127.0.0.1` only. Every API call needs the token and an
+  exact `Host`, and every write an exact `Origin`. It sends no CORS header and a
+  strict content security policy. The panel writes the token to no file; the
+  browser tab keeps it.
+- The state folder must be yours and closed to others (mode 0700). It must not
+  lie inside the session's directory, or contain it. Otherwise the panel is off:
+  a session mounts its directory read-write, so it could write every answer.
+- The panel runs no program.
+
+What does not hold, or is not there:
+
+- An answer is a choice inside the task, not a permission. The agent is told so,
+  and nothing enforces it.
+- **A session whose directory holds the state folder can read and write every
+  answer**, for example one started in your home directory. The launcher warns
+  and starts it anyway.
+- Another process of your user on the host can read and change the state folder.
+- You run a host script with your own rights. The session wrote it and can still
+  change it after the card, since the SHA-256 covers the card only. Read it
+  before you run it.
+- `owner-ask` does not know whether `devenv panel` is running. A card sent
+  without it waits until you start the panel.
+- A session that never calls `owner-ask` asks in its terminal as before.
+- There is no notification outside the page.
+- Old start folders pile up. The panel reads the newest 1000.
+
+### Tests
+
+The tests need no Docker:
+
+```bash
+python3 tests/test_owner_ask.py
+for test in tests/test_panel_*.py; do python3 "$test" || break; done
+```
+
+To look at the page on demo data, run
+`python3 tests/panel_demo_state.py EMPTY_FOLDER` and then the command it prints.
+`python3 tests/panel_page_stub.py` serves the page alone on example data, for
+work on the page.
 
 ---
 

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="__LANG__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>devenv panel</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/strings.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div id="offline" class="banner" role="status" aria-live="polite"></div>
+<p id="no-token" class="page box" role="alert" data-text="noToken" hidden></p>
+
+<div id="app" class="page">
+  <header class="top">
+    <h1 data-text="title"></h1>
+    <span id="workspace-name" class="note"></span>
+    <div id="tabs" class="tabs" role="tablist" data-label="tabs">
+      <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-controls="panel-inbox">
+        <span data-text="tabInbox"></span> <span id="count-inbox" class="badge"></span>
+      </button>
+      <button type="button" role="tab" id="tab-conveyor" data-tab="conveyor" aria-controls="panel-conveyor">
+        <span data-text="tabConveyor"></span> <span id="count-conveyor" class="badge"></span>
+      </button>
+      <button type="button" role="tab" id="tab-addons" data-tab="addons" aria-controls="panel-addons">
+        <span data-text="tabAddons"></span> <span id="count-addons" class="badge"></span>
+      </button>
+    </div>
+    <div id="themes" class="themes" role="group" data-label="theme">
+      <span class="note" data-text="theme"></span>
+      <button type="button" data-theme-choice="system" data-text="themeSystem"></button>
+      <button type="button" data-theme-choice="light" data-text="themeLight"></button>
+      <button type="button" data-theme-choice="dark" data-text="themeDark"></button>
+    </div>
+  </header>
+
+  <main>
+    <section id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox">
+      <p id="switch-off" class="box warning" data-text="inboxOff" hidden></p>
+      <div class="box next-action">
+        <strong data-text="doNext"></strong>
+        <span id="next-action" class="next-card"></span>
+      </div>
+      <div class="panes">
+        <div id="card-list" class="list-pane"></div>
+        <div class="details-pane">
+          <div id="card-details" class="box"></div>
+          <p id="card-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="aside-pane">
+          <h2 class="section" data-text="sessions"></h2>
+          <ul id="session-list" class="plain-list"></ul>
+          <p class="note"><span data-text="oldSessions"></span> <code>devenv sessions</code></p>
+          <p class="note" data-text="keysHint"></p>
+          <details>
+            <summary id="recent-title"></summary>
+            <ul id="recent-list" class="plain-list"></ul>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-conveyor" role="tabpanel" aria-labelledby="tab-conveyor" hidden>
+      <p id="ticket-counts"></p>
+      <p id="left-out" class="warn" hidden></p>
+      <div id="board" class="board"></div>
+      <div id="work-details" class="box" hidden></div>
+    </section>
+
+    <section id="panel-addons" role="tabpanel" aria-labelledby="tab-addons" hidden>
+      <table class="addons">
+        <thead>
+          <tr>
+            <th scope="col" data-text="addonName"></th>
+            <th scope="col" data-text="addonWhat"></th>
+            <th scope="col" data-text="addonAgents"></th>
+            <th scope="col" data-text="addonConfigured"></th>
+          </tr>
+        </thead>
+        <tbody id="addon-rows"></tbody>
+      </table>
+      <p id="switch-status" class="status" role="status" aria-live="polite"></p>
+      <p class="note" data-text="switchesOnHost"></p>
+      <h2 class="section" data-text="notices"></h2>
+      <ul id="notice-list" class="plain-list"></ul>
+    </section>
+  </main>
+
+  <footer class="note" id="workspace-path"></footer>
+</div>
+</body>
+</html>

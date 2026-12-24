@@ -263,6 +263,31 @@ RUN setpriv --reuid=node --regid=node --init-groups -- sh -c '\
        fi \
     && rm -rf "${dir}"'
 
+# owner-ask: how an agent puts a question on the owner panel of the host and
+# takes the answer. cards.py holds the limits and checks of a card. The panel
+# loads the same file from the clone, so after a change to it the image has to
+# be built again. Root-owned and unwritable, like the wrappers: a session must
+# not change the checks it is held to. The modes are set here, not taken from
+# the clone, where they depend on the umask.
+#
+# After the git hooks and not beside the other tools above, so that a change to
+# the panel rebuilds no earlier layer.
+COPY panel/owner-ask /opt/devenv/bin/owner-ask
+COPY panel/devenv_panel/__init__.py panel/devenv_panel/cards.py /opt/devenv/lib/devenv_panel/
+RUN chmod 0555 /opt/devenv/bin/owner-ask /opt/devenv/lib /opt/devenv/lib/devenv_panel \
+    && chmod 0444 /opt/devenv/lib/devenv_panel/*.py \
+    && chown -R root:root /opt/devenv/bin/owner-ask /opt/devenv/lib
+
+# The build mounts no panel, so a working install answers 3, "no panel". Any
+# other status means that the program or cards.py cannot be read or does not
+# run as node: fail the build rather than the first session.
+RUN status=0; \
+    setpriv --reuid=node --regid=node --init-groups -- /opt/devenv/bin/owner-ask status || status=$?; \
+    if [ "${status}" -ne 3 ]; then \
+        echo "owner-ask: 'owner-ask status' ended with ${status}, not with 3" >&2; \
+        exit 1; \
+    fi
+
 WORKDIR /app
 
 # Starts as root only long enough to apply the egress filter, then drops to

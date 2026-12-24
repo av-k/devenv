@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Builds a demo state folder for a manual look at the owner panel: python3 tests/panel_demo_state.py EMPTY_FOLDER
+
+It makes a small workspace and the state folder of three fake sessions, holds the locks of two of them, prints the
+command that starts the panel on it, and waits until it is stopped. The panel tests build their folders with the
+same class.
+"""
+
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import threading
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+OWNER_ASK = REPOSITORY / "panel" / "owner-ask"
+PANEL = REPOSITORY / "panel" / "devenv-panel"
+SLUG = "shop-1a2b3c4d"
+PROCESS_TIMEOUT_SECONDS = 30
+FIRST_START = datetime.datetime(2026, 12, 24, 12)
+
+
+class FakeState:
+    """The state folder of one workspace as the launcher makes it (devenv: setup_panel), and the workspace."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.workspace = self.root / "workspace" / "shop"
+        self.workspace.mkdir(parents=True)
+        self.state = self.root / "state"
+        self.folder = self.state / SLUG
+        for folder in (self.state, self.folder, self.folder / "sessions", self.folder / "settings"):
+            folder.mkdir(mode=0o700)
+        self.sessions = []
+
+    def start_session(self, agent="claude", number=1, role="", connected=True):
+        """The start folders get times one minute apart, in the order of the calls."""
+        session = FakeSession(self, agent, number, role, len(self.sessions))
+        self.sessions.append(session)
+        if connected:
+            session.connect()
+        return session
+
+    def close(self):
+        for session in self.sessions:
+            session.disconnect()
+
+
+class FakeSession:
+    def __init__(self, state, agent, number, role, position):
+        self.name = f"devenv-{SLUG}-{agent}-{number}"
+        started = FIRST_START + datetime.timedelta(minutes=position)
+        self.start = f"{self.name}.{started:%Y%m%dT%H%M%SZ}.{position:08x}"
+        self.folder = state.folder / "sessions" / self.start
+        self.requests = self.folder / "requests"
+        self.cards = self.requests / "cards"
+        self.done = self.requests / "done"
+        self.answers = self.folder / "answers"
+        for folder in (self.folder, self.requests, self.cards, self.done, self.answers):
+            folder.mkdir(mode=0o700)
+        self.lock = self.folder / "alive.lock"
+        self.lock.touch(0o600)
+        self._held = None
+        (self.folder / "session").write_text(
+            f"format=1\nstart={self.start}\nname={self.name}\nagent={agent}\nrole={role}\n"
+            f"workdir={state.workspace}\nimage=devenv\nstarted={started:%Y-%m-%dT%H:%M:%SZ}\n", encoding="utf-8")
+        # What the container sees under /run/devenv/panel.
+        self.panel_dir = state.root / "mounts" / self.start
+        self.panel_dir.mkdir(parents=True)
+        for name, target in (("requests", self.requests), ("answers", self.answers),
+                             ("settings", state.folder / "settings")):
+            (self.panel_dir / name).symlink_to(target)
+
+    def connect(self):
+        self._held = os.open(self.lock, os.O_RDWR)
+        fcntl.flock(self._held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def disconnect(self):
+        if self._held is not None:
+            os.close(self._held)
+            self._held = None
+
+    def owner_ask_command(self, *arguments):
+        return [sys.executable, "-I", str(OWNER_ASK), *arguments, "--panel-dir", str(self.panel_dir)]
+
+    def submit(self, **fields):
+        """Sends a card with owner-ask and returns its id."""
+        run = subprocess.run(self.owner_ask_command("submit"), input=json.dumps(fields), stdout=subprocess.PIPE,
+                             text=True, encoding="utf-8", check=True, timeout=PROCESS_TIMEOUT_SECONDS)
+        return run.stdout.split("\n", 1)[0]
+
+
+CHOICE_CARD = {
+    "kind": "choice", "title": "How to keep the old click prices",
+    "question": "Old campaigns have no fixed click price.\nWhat do we do at the next billing run?",
+    "options": [
+        {"label": "Fix today's price", "leads_to": "One write per campaign. Customer bills do not change."},
+        {"label": "Use the price list", "leads_to": "No write. The price can change with a new price list."},
+        {"label": "Ask the product manager", "leads_to": "The task waits for the answer."}],
+    "recommended": 1, "undo": "Yes: a separate script can remove the stored price.", "blocking": True,
+    "why_now": "Two sessions wait for it.", "ticket": "T-12", "details": "docs/T-12-price-lock/OPTIONS.md",
+    "wake": "waiter"}
+STOP_CARD = {
+    "kind": "stop", "title": "Allow the commit", "question": "The changes are ready and checked. Make the commit?",
+    "blocking": True, "why_now": "The commit holds the pull request.", "ticket": "T-9", "wake": "waiter"}
+HTML_CARD = {
+    "kind": "text", "title": "<img src=x onerror=alert(1)>",
+    "question": "Write the German text of the button <b>that extends</b> a campaign.", "blocking": False,
+    "ticket": "T-9", "wake": "waiter"}
+CONFIRM_CARD = {
+    "kind": "confirm", "title": "Remove the temporary collection in the test database",
+    "question": "After the check the collection reports_tmp is left, in the test database only. Remove it?",
+    "options": [{"label": "Yes, remove it", "leads_to": "The test database is clean."},
+                {"label": "No, keep it", "leads_to": "The collection stays until the next load of the test data."}],
+    "undo": "No, but the data can be made again.", "blocking": False, "ticket": "T-7", "wake": "next-message"}
+HOST_RUN_CARD = {
+    "kind": "host-run", "title": "Run the integration tests",
+    "question": "The tests need the containers on the host. Run the command in a host terminal.",
+    "script": "docs/T-7-reports/logs/itests-reports.sh", "blocking": True,
+    "why_now": "Without this run the task does not reach the review.", "ticket": "T-7", "wake": "waiter"}
+NOTE_CARD = {
+    "kind": "note", "title": "The staging check is over",
+    "question": "All three staging checks passed. Nothing to decide.", "blocking": False, "wake": "next-message"}
+
+TICKETS = {
+    "devenv__workflow-improvements": """\
+# Workflow improvements
+
+> **Status (2026-12-24)**
+>
+> - **State.** working: slice S1 of the owner panel
+> - **Waiting for.** none
+> - **Next.** The checks of the page
+
+## Work
+
+| Item | State | Next | Evidence |
+| --- | --- | --- | --- |
+| OP-1. Slice S1 of the owner panel | working | The state module and the server | BUILD-PLAN-S1.md |
+| OP-0. Plan after the feedback | review | One decision at a time | PLAN.md section 7 |
+| UX-5. Session self-test | verifying | A Codex session started by the launcher | 69 tests |
+| 6. Memory clean-up | done | | item 6 below |
+| 6a. Ticket summary script | done | | tickets-summary/ |
+""",
+    "T-12-price-lock": """\
+# T-12 Price lock
+
+> **Status (2026-12-24)**
+>
+> - **State.** review: both pull requests are open
+> - **Waiting for.** owner: the answer about the old click prices
+> - **Next.** The merge
+""",
+    "T-7-reports": """\
+# T-7 Reports
+
+> **Status (2026-12-24)**
+>
+> - **State.** blocked: no containers in the session
+> - **Waiting for.** ci: the test run
+> - **Next.** Read the log of the test run
+""",
+    "T-1-old-notes": "# T-1\n\nNotes from before the status block.\n",
+}
+ADDONS = {
+    "selftest": """\
+title=Session self-test
+title.ru=Самопроверка сессии
+what=Shows that the guard rails and the rules of a session are in place. It changes nothing.
+what.ru=Показывает, что защита и правила в сессии на месте. Ничего не меняет.
+agents=claude,codex,agy
+configured=always there
+configured.ru=всегда доступно
+order=20
+""",
+    "baseline": """\
+title=Baseline of owner load
+what=Counts how much the agents write to the owner. The numbers go into one file.
+agents=claude
+configured=on request
+order=40
+""",
+}
+
+
+def write_workspace(workspace):
+    for ticket, text in TICKETS.items():
+        folder = workspace / "docs" / ticket
+        folder.mkdir(parents=True)
+        (folder / "CONTEXT.md").write_text(text, encoding="utf-8")
+    addons = workspace / ".agents" / "addons"
+    addons.mkdir(parents=True)
+    for addon_id, text in ADDONS.items():
+        (addons / f"{addon_id}.conf").write_text(text, encoding="utf-8")
+
+
+def answer_first_option(state, session, card_id):
+    """Through the panel's own code, so that the page shows the card as sent."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(REPOSITORY / "panel"))
+    from devenv_panel.cards import card_digest
+    from devenv_panel.state import Panel
+
+    panel = Panel(str(state.folder), str(state.workspace), read_board=None, read_addons=None)
+    digest = card_digest((session.cards / f"{card_id}.json").read_bytes())
+    panel.answer({"start": session.start, "card": card_id, "card_sha256": digest, "choice": 1})
+
+
+def build(root):
+    state = FakeState(root)
+    write_workspace(state.workspace)
+    claude = state.start_session("claude")
+    codex = state.start_session("codex", role="review checkout")
+    agy = state.start_session("agy")
+    for card in (CHOICE_CARD, STOP_CARD, HTML_CARD):
+        claude.submit(**card)
+    for card in (HOST_RUN_CARD, CONFIRM_CARD, NOTE_CARD):
+        codex.submit(**card)
+    agy.submit(**{**CHOICE_CARD, "title": "How often to retry the budget service", "blocking": False})
+    agy.disconnect()
+    answered = codex.submit(**{**CONFIRM_CARD, "title": "Keep the old export format"})
+    answer_first_option(state, codex, answered)
+    return state
+
+
+def panel_command(state):
+    template = "bash {workspace}/.agents/hostrun/run.sh {script}"
+    return ["python3", "-I", str(PANEL), "--workspace", str(state.workspace), "--state", str(state.state),
+            "--slug", SLUG, "--host-run", template]
+
+
+def main(arguments):
+    if len(arguments) != 1 or arguments[0].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    root = Path(arguments[0]).resolve()
+    if root.exists() and any(root.iterdir()):
+        print(f"not an empty folder: {root}", file=sys.stderr)
+        return 2
+    state = build(root)
+    print("Two sessions are connected until this script is stopped. Start the panel with:")
+    print(shlex.join(panel_command(state)), flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        state.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

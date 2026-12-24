@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""Run with python3 tests/test_panel_server.py. The HTTP server of the panel, on a free port in this process, and the
+start checks of the devenv-panel program."""
+
+import contextlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPOSITORY / "panel"))
+
+from devenv_panel import cards, server, state  # noqa: E402
+from panel_demo_state import PANEL, SLUG, FakeState  # noqa: E402
+
+EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
+CARD_ID = "q-20261224T120512Z-3fa9c1d2"
+TOKEN = "the-token-of-this-test"
+CLIENT_SECONDS = 20
+REFUSAL_SECONDS = 10
+SHORT_CONNECTION_SECONDS = 0.5
+BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
+         "stations": []}
+INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
+         "switch": {"id": "inbox", "on": True}, "warnings": []}
+FIXED_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+}
+# A card, its answer and the texts by language have keys of their own; the board reader has its own tests.
+FREE_KEYS = ("card", "answer", "title", "what", "configured", "host_command", "switch", "stations")
+
+
+def example(name):
+    return json.loads((EXAMPLES / f"{name}.json").read_bytes())
+
+
+def shape(value):
+    """The key sets of the fixed parts, down to the first entry of every list."""
+    if isinstance(value, dict):
+        return {key: "free" if key in FREE_KEYS else shape(inner) for key, inner in value.items()}
+    if isinstance(value, list):
+        return [shape(value[0])] if value and isinstance(value[0], dict) else "list"
+    return "value"
+
+
+class ServerTestCase(unittest.TestCase):
+    connection_seconds = server.CONNECTION_SECONDS
+    max_connections = server.MAX_CONNECTIONS
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = FakeState(folder.name)
+        self.addCleanup(self.state.close)
+        self.session = self.state.start_session()
+        static = Path(folder.name) / "static"
+        static.mkdir()
+        (static / "index.html").write_text('<html lang="__LANG__">')
+        (static / "app.js").write_text("// app")
+        self.server = server.PanelServer(self.new_panel(), TOKEN, 0, static_folder=static,
+                                         connection_seconds=self.connection_seconds,
+                                         max_connections=self.max_connections)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.address = f"127.0.0.1:{self.server.server_port}"
+
+    def new_panel(self):
+        return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru",
+                           read_board=lambda folder, now: BOARD,
+                           read_addons=lambda folder, switches: ([INBOX], []))
+
+    def request(self, method, path, body=None, **headers):
+        """Sends the headers of the page, changed by `headers` (with - for _): None leaves one out, a list repeats it.
+        Returns (status, headers, body)."""
+        sent = {"Host": self.address, "X-Devenv-Panel-Token": TOKEN}
+        if method == "POST":
+            sent.update({"Origin": f"http://{self.address}", "Content-Type": "application/json",
+                         "Content-Length": str(len(body or b""))})
+        sent.update({name.replace("_", "-"): value for name, value in headers.items()})
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=CLIENT_SECONDS)
+        with contextlib.closing(connection):
+            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            for name, value in sent.items():
+                for one in value if isinstance(value, list) else [value]:
+                    if one is not None:
+                        connection.putheader(name, one)
+            connection.endheaders(body)
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+
+    def post(self, path, content, **headers):
+        """Returns (status, the object of the answer)."""
+        body = content if isinstance(content, bytes) else json.dumps(content).encode()
+        status, _, answer = self.request("POST", path, body, **headers)
+        return status, json.loads(answer)
+
+    def read_state(self):
+        return json.loads(self.request("GET", "/api/state")[2])
+
+    def put_card(self, name="card-choice"):
+        """Returns the part of a request that names this card."""
+        raw = json.dumps({**example(name), "id": CARD_ID}).encode()
+        (self.session.cards / f"{CARD_ID}.json").write_bytes(raw)
+        return {"start": self.session.start, "card": CARD_ID, "card_sha256": cards.card_digest(raw)}
+
+    def first_line_for(self, sent):
+        """The first line of the answer to these bytes and the end of the stream after them."""
+        with socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) as connection:
+            connection.sendall(sent)
+            connection.shutdown(socket.SHUT_WR)
+            return connection.makefile("rb").readline()
+
+
+class SenderTest(ServerTestCase):
+    def assert_forbidden(self, method, path, **headers):
+        status, _, body = self.request(method, path, b"{}" if method == "POST" else None, **headers)
+        self.assertEqual((status, json.loads(body)), (403, {"error": "forbidden"}))
+
+    def test_should_refuse_a_wrong_or_missing_token(self):
+        for token in (None, "", "wrong", TOKEN + "x", "\u00e9", [TOKEN, TOKEN]):
+            with self.subTest(token=token):
+                self.assert_forbidden("GET", "/api/state", X_Devenv_Panel_Token=token)
+
+    def test_should_refuse_a_write_without_a_token(self):
+        self.assert_forbidden("POST", "/api/switch", X_Devenv_Panel_Token=None)
+
+    def test_should_refuse_another_host(self):
+        port = self.server.server_port
+        for host in (None, "127.0.0.1", f"localhost:{port}", f"evil.example:{port}", "127.0.0.1:1",
+                     [self.address, self.address]):
+            with self.subTest(host=host):
+                self.assert_forbidden("GET", "/api/state", Host=host)
+
+    def test_should_refuse_another_host_for_the_page(self):
+        self.assert_forbidden("GET", "/", Host="evil.example")
+
+    def test_should_refuse_a_write_without_the_exact_origin(self):
+        for origin in (None, "null", "http://evil.example", f"https://{self.address}", f"http://{self.address}/",
+                       f"http://localhost:{self.server.server_port}"):
+            with self.subTest(origin=origin):
+                self.assert_forbidden("POST", "/api/switch", Origin=origin)
+
+    def test_should_need_no_token_for_the_page(self):
+        self.assertEqual(self.request("GET", "/", X_Devenv_Panel_Token=None)[0], 200)
+
+
+class RequestFormTest(ServerTestCase):
+    switch_on = b'{"id": "inbox", "on": true}'
+
+    def assert_bad_request(self, body, **headers):
+        self.assertEqual(self.post("/api/switch", body, **headers), (400, {"error": "bad-request"}))
+
+    def test_should_refuse_another_content_type(self):
+        for content_type in (None, "text/plain", "application/x-www-form-urlencoded", "application/jsonx"):
+            with self.subTest(content_type=content_type):
+                self.assert_bad_request(self.switch_on, Content_Type=content_type)
+
+    def test_should_refuse_a_content_length_that_is_not_one_number(self):
+        length = str(len(self.switch_on))
+        for given in (None, "", "x", "-1", f"+{length}", "2_7", [length, length]):
+            with self.subTest(given=given):
+                self.assert_bad_request(self.switch_on, Content_Length=given)
+
+    def test_should_refuse_a_body_over_the_limit(self):
+        self.assert_bad_request(self.switch_on + b" " * server.MAX_BODY_BYTES)
+
+    def test_should_refuse_a_transfer_encoding(self):
+        self.assert_bad_request(self.switch_on, Transfer_Encoding="chunked")
+
+    def test_should_refuse_a_body_that_is_not_one_json_object(self):
+        for body in (b"", b"[]", b"{", b"{} {}", b"\xff", b'{"id": "inbox", "id": "inbox", "on": true}'):
+            with self.subTest(body=body):
+                self.assert_bad_request(body)
+
+    def test_should_refuse_a_body_shorter_than_its_length(self):
+        head = (f"POST /api/switch HTTP/1.1\r\nHost: {self.address}\r\nX-Devenv-Panel-Token: {TOKEN}\r\n"
+                f"Origin: http://{self.address}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n")
+        self.assertIn(b" 400 ", self.first_line_for(head.encode() + self.switch_on))
+
+    def test_should_take_a_content_type_with_a_charset(self):
+        status, _ = self.post("/api/switch", self.switch_on, Content_Type="application/json; charset=utf-8")
+        self.assertEqual(status, 200)
+
+    def test_should_refuse_other_methods(self):
+        for method in ("OPTIONS", "HEAD", "PUT", "DELETE", "PATCH", "TRACE", "get"):
+            with self.subTest(method=method):
+                self.assertEqual(self.request(method, "/api/state")[0], 405)
+
+    def test_should_refuse_the_method_of_another_call(self):
+        for method, path in (("GET", "/api/answer"), ("POST", "/api/state"), ("POST", "/")):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.request(method, path, b"{}" if method == "POST" else None)[0], 405)
+
+    def test_should_answer_a_broken_request_line_with_400(self):
+        self.assertIn(b" 400 ", self.first_line_for(b"GET / HTTP/x\r\n\r\n"))
+
+    def test_should_answer_too_many_headers_with_400(self):
+        self.assertIn(b" 400 ", self.first_line_for(b"GET / HTTP/1.1\r\n" + b"X-A: b\r\n" * 200 + b"\r\n"))
+
+
+class AnswersTest(ServerTestCase):
+    def test_should_give_404_for_a_path_outside_the_table(self):
+        for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/", "/static/x.js", "/index.html",
+                     "/api/other", "/?x=1", "/../../etc/passwd", "http://evil.example/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path)[0], 404)
+
+    def test_should_give_404_for_a_write_to_an_unknown_path(self):
+        self.assertEqual(self.post("/api/other", {})[0], 404)
+
+    def test_should_give_404_for_a_page_file_that_is_missing(self):
+        self.assertEqual(self.request("GET", "/static/style.css")[0], 404)
+
+    def test_should_put_the_language_into_the_page(self):
+        self.assertEqual(self.request("GET", "/")[2], b'<html lang="ru">')
+
+    def test_should_send_a_script_with_its_content_type(self):
+        headers = self.request("GET", "/static/app.js")[1]
+        self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+
+    def test_should_send_the_fixed_headers_with_every_answer(self):
+        for method, path, token in (("GET", "/", TOKEN), ("GET", "/api/state", TOKEN), ("GET", "/api/state", "x"),
+                                    ("GET", "/none", TOKEN), ("OPTIONS", "/api/state", TOKEN)):
+            with self.subTest(method=method, path=path):
+                headers = self.request(method, path, X_Devenv_Panel_Token=token)[1]
+                self.assertEqual({name: headers[name] for name in FIXED_HEADERS}, FIXED_HEADERS)
+
+    def test_should_not_name_its_software(self):
+        headers = self.request("GET", "/")[1]
+        self.assertEqual((headers["Server"], headers["Date"]), (None, None))
+
+    def test_should_have_every_file_of_the_page_in_its_folder(self):
+        missing = [name for name, _ in server.STATIC_FILES.values() if not (server.STATIC_FOLDER / name).is_file()]
+        self.assertEqual(missing, [])
+
+    def test_should_load_every_file_of_the_page_that_the_html_names(self):
+        html = (server.STATIC_FOLDER / "index.html").read_text()
+        named = set(re.findall(r'(?:src|href)="([^"]+)"', html))
+        self.assertEqual(named - set(server.STATIC_FILES), set())
+
+    def test_should_never_send_a_cors_header(self):
+        headers = self.request("OPTIONS", "/api/state", Origin="http://evil.example",
+                               Access_Control_Request_Method="GET")[1]
+        self.assertEqual([name for name in headers if name.lower().startswith("access-control")], [])
+
+    def test_should_give_a_failure_as_500_without_its_text(self):
+        def fail():
+            raise RuntimeError("SECRET")
+        self.server.panel.read_state = fail
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            status, _, body = self.request("GET", "/api/state")
+        self.assertEqual((status, json.loads(body)), (500, {"error": "internal"}))
+        self.assertNotIn("SECRET", log.getvalue())
+
+
+class ApiTest(ServerTestCase):
+    def test_should_give_the_state_with_exactly_the_keys_of_the_example_file(self):
+        self.put_card()
+        note = {**example("closing-taken"), "card": CARD_ID}
+        (self.session.done / f"{CARD_ID}.json").write_text(json.dumps(note))
+        (self.session.cards / "notes.txt").touch()
+        self.assertEqual(shape(self.read_state()), shape(example("state-example")))
+
+    def test_should_give_the_state_with_a_file_name_that_is_not_utf8(self):
+        with open(os.fsencode(self.session.cards) + b"/bad\xff", "w"):
+            pass
+        self.assertEqual(self.read_state()["notices"][0]["file"], "cards/bad\ufffd")
+
+    def test_should_give_strict_json_for_an_answer_file_with_a_huge_number(self):
+        def not_json(name):
+            raise ValueError(name)
+        request = self.put_card()
+        (self.session.answers / f"{CARD_ID}.json").write_text(
+            f'{{"format":1,"card":"{CARD_ID}","card_sha256":"{request["card_sha256"]}",'
+            '"answered":"2026-12-24T12:00:00Z","text":1e999}')
+        entry = json.loads(self.request("GET", "/api/state")[2], parse_constant=not_json)["cards"][0]
+        self.assertEqual((entry["state"], entry["answer"]), ("changed", None))
+
+    def test_should_write_an_answer_file_of_mode_0600(self):
+        status = self.post("/api/answer", {**self.put_card(), "choice": 1})
+        mode = stat.S_IMODE((self.session.answers / f"{CARD_ID}.json").stat().st_mode)
+        self.assertEqual((status, mode), ((200, {"ok": True}), 0o600))
+
+    def test_should_refuse_a_second_answer(self):
+        request = {**self.put_card(), "choice": 1}
+        self.post("/api/answer", request)
+        self.assertEqual(self.post("/api/answer", request), (409, {"error": "already-answered"}))
+
+    def test_should_refuse_an_old_digest(self):
+        request = {**self.put_card(), "card_sha256": "0" * 64, "choice": 1}
+        self.assertEqual(self.post("/api/answer", request), (409, {"error": "card-changed"}))
+
+    def test_should_refuse_an_answer_to_a_stop_card(self):
+        request = {**self.put_card("card-stop"), "text": "yes"}
+        self.assertEqual(self.post("/api/answer", request), (409, {"error": "not-answerable"}))
+
+    def test_should_refuse_an_answer_to_a_session_that_is_not_connected(self):
+        request = {**self.put_card(), "choice": 1}
+        self.session.disconnect()
+        self.assertEqual(self.post("/api/answer", request), (409, {"error": "session-not-connected"}))
+
+    def test_should_refuse_an_answer_to_a_card_that_is_gone(self):
+        request = {"start": self.session.start, "card": CARD_ID, "card_sha256": "0" * 64, "choice": 1}
+        self.assertEqual(self.post("/api/answer", request), (404, {"error": "no-such-card"}))
+
+    def test_should_put_a_card_off(self):
+        request = self.put_card()
+        status = self.post("/api/later", {"start": request["start"], "card": request["card"], "later": True})
+        self.assertEqual((status, self.read_state()["cards"][0]["later"]), ((200, {"ok": True}), True))
+
+    def test_should_write_the_switch_into_the_settings_file(self):
+        self.post("/api/switch", {"id": "inbox", "on": False})
+        settings = json.loads((self.state.folder / "settings" / "addons.json").read_bytes())
+        self.assertEqual(settings["switches"], {"inbox": False})
+
+    def test_should_refuse_an_unknown_switch(self):
+        self.assertEqual(self.post("/api/switch", {"id": "other", "on": False}), (404, {"error": "no-such-switch"}))
+
+
+class SlowClientTest(ServerTestCase):
+    """A client that sends nothing, half a request or one byte at a time. A browser's spare connection is one."""
+
+    def slow_client(self):
+        client = socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS)
+        self.addCleanup(client.close)
+        return client
+
+    def test_should_answer_while_other_clients_send_nothing(self):
+        for _ in range(3):
+            self.slow_client()
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/")[0], 200)
+        self.assertLess(time.monotonic() - started, server.CONNECTION_SECONDS / 2)
+
+    def test_should_answer_one_request_of_the_api_at_a_time(self):
+        read_state = self.server.panel.read_state
+        inside, most_inside = [], []
+
+        def slow_read_state():
+            inside.append(1)
+            most_inside.append(len(inside))
+            time.sleep(0.2)
+            inside.pop()
+            return read_state()
+        self.server.panel.read_state = slow_read_state
+        clients = [threading.Thread(target=self.read_state) for _ in range(3)]
+        for client in clients:
+            client.start()
+        for client in clients:
+            client.join()
+        self.assertEqual(most_inside, [1, 1, 1])
+
+
+class ConnectionLimitTest(ServerTestCase):
+    connection_seconds = SHORT_CONNECTION_SECONDS
+    max_connections = 2
+
+    def assert_closed_by_the_server(self, client, within):
+        client.settimeout(within)
+        try:
+            self.assertEqual(client.recv(1), b"")
+        except ConnectionError:
+            pass  # closed with data unread: the same end
+
+    def test_should_close_a_client_that_sends_nothing_or_half_a_request(self):
+        for sent in (b"", b"GET / HT", b"GET / HTTP/1.1\r\nHost: a\r\n"):
+            with self.subTest(sent=sent):
+                with socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) as slow:
+                    slow.sendall(sent)
+                    self.assert_closed_by_the_server(slow, SHORT_CONNECTION_SECONDS * 6)
+
+    def test_should_close_a_client_that_sends_one_byte_at_a_time(self):
+        with socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) as slow:
+            stop = threading.Event()
+
+            def drip():
+                with contextlib.suppress(OSError):
+                    while not stop.wait(SHORT_CONNECTION_SECONDS / 5):
+                        slow.sendall(b"G")
+            dripping = threading.Thread(target=drip)
+            dripping.start()
+            try:
+                self.assert_closed_by_the_server(slow, SHORT_CONNECTION_SECONDS * 6)
+            finally:
+                stop.set()
+                dripping.join()
+
+    def test_should_close_a_connection_over_the_limit_at_once(self):
+        held = [socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) for _ in range(2)]
+        try:
+            # The two are in their threads once the server has taken a third one.
+            with socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) as third:
+                self.assert_closed_by_the_server(third, SHORT_CONNECTION_SECONDS / 2)
+        finally:
+            for client in held:
+                client.close()
+
+    def test_should_take_connections_again_when_the_slow_ones_are_over(self):
+        held = [socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) for _ in range(2)]
+        try:
+            for client in held:
+                self.assert_closed_by_the_server(client, SHORT_CONNECTION_SECONDS * 6)
+            self.assertEqual(self.request("GET", "/")[0], 200)
+        finally:
+            for client in held:
+                client.close()
+
+
+class ProgramTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.state = self.root / "state"
+
+    def command(self, **options):
+        given = {"workspace": self.workspace, "state": self.state, "slug": SLUG, "port": 0, **options}
+        arguments = [f"--{name.replace('_', '-')}={value}" for name, value in given.items()]
+        return [sys.executable, "-I", str(PANEL), *arguments]
+
+    def start(self, **options):
+        """Returns the process, and the address and the token of its first line."""
+        process = subprocess.Popen(self.command(**options), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        line = process.stdout.readline()
+        self.assertRegex(line, r"^devenv panel: http://127\.0\.0\.1:[0-9]+/#t=[A-Za-z0-9_-]{20,}\n$")
+        address, token = line.split()[-1].split("/#t=")
+        return process, address, token
+
+    def stop(self, process):
+        """As Ctrl-C does. Returns what the program wrote to stderr."""
+        process.send_signal(signal.SIGINT)
+        return process.communicate(timeout=CLIENT_SECONDS)[1]
+
+    def assert_refused(self, reason, **options):
+        try:
+            run = subprocess.run(self.command(**options), capture_output=True, text=True, timeout=REFUSAL_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.fail("the panel started")
+        self.assertEqual((run.returncode, run.stdout, run.stderr.count("\n")), (2, "", 1), run.stderr)
+        self.assertIn(reason, run.stderr)
+
+    def test_should_refuse_a_state_folder_inside_the_workspace(self):
+        self.assert_refused("lies inside the workspace", state=self.workspace / "a" / "state")
+
+    def test_should_make_nothing_inside_the_workspace_when_it_refuses(self):
+        self.assert_refused("lies inside the workspace", state=self.workspace / "a" / "state")
+        self.assertEqual(os.listdir(self.workspace), [])
+
+    def test_should_refuse_a_state_path_with_a_parent_part(self):
+        self.assert_refused("'..'", state=f"{self.workspace}/new/../../elsewhere")
+
+    def test_should_make_nothing_inside_the_workspace_for_a_state_path_with_a_parent_part(self):
+        self.assert_refused("'..'", state=f"{self.workspace}/new/../../elsewhere")
+        self.assertEqual(os.listdir(self.workspace), [])
+
+    def test_should_refuse_a_state_folder_that_docker_cannot_mount(self):
+        self.assert_refused("which docker cannot mount", state=self.state.with_name("a:b"))
+
+    def test_should_refuse_a_workspace_inside_the_state_folder(self):
+        workspace = self.state / "workspace"
+        self.state.mkdir(0o700)
+        workspace.mkdir()
+        self.assert_refused("lies inside the state folder", workspace=workspace)
+
+    def test_should_refuse_a_state_folder_that_lies_inside_the_workspace_through_a_link(self):
+        (self.workspace / "inner").mkdir()
+        (self.root / "link").symlink_to(self.workspace / "inner")
+        self.assert_refused("lies inside the workspace", state=self.root / "link" / "state")
+
+    def test_should_refuse_the_workspace_itself_as_the_state_folder(self):
+        self.assert_refused("lies inside the workspace", state=self.workspace)
+
+    def test_should_refuse_a_state_folder_that_is_a_link(self):
+        (self.root / "real").mkdir(0o700)
+        self.state.symlink_to(self.root / "real")
+        for given in (self.state, f"{self.state}/"):
+            with self.subTest(given=given):
+                self.assert_refused("is a symbolic link", state=given)
+
+    def test_should_refuse_a_state_folder_that_is_open_to_others(self):
+        self.state.mkdir()
+        self.state.chmod(0o750)
+        self.assert_refused("is open to group or others")
+
+    def test_should_refuse_a_state_folder_that_is_a_file(self):
+        self.state.touch(0o600)
+        self.assert_refused("is not a directory")
+
+    def test_should_refuse_a_workspace_state_folder_that_is_a_link(self):
+        self.state.mkdir(0o700)
+        (self.root / "real").mkdir(0o700)
+        (self.state / SLUG).symlink_to(self.root / "real")
+        self.assert_refused("is a symbolic link")
+
+    def test_should_refuse_a_workspace_state_folder_that_is_open_to_others(self):
+        self.state.mkdir(0o700)
+        (self.state / SLUG).mkdir()
+        (self.state / SLUG).chmod(0o705)
+        self.assert_refused("is open to group or others")
+
+    @unittest.skipIf(os.geteuid() == 0, "root owns the folder")
+    def test_should_refuse_a_state_folder_of_another_user(self):
+        self.assert_refused("belongs to another user", state="/usr")
+
+    def test_should_refuse_a_slug_that_does_not_match(self):
+        for slug in ("..", "../x-1a2b3c4d", "Shop-1a2b3c4d", "shop", "", f"{SLUG}\n"):
+            with self.subTest(slug=slug):
+                self.assert_refused("--slug", slug=slug)
+
+    def test_should_refuse_a_host_run_template_that_cannot_be_used(self):
+        for template in ("run.sh", "run {script} {other}", "run {script} {", "run {script!r}", ""):
+            with self.subTest(template=template):
+                self.assert_refused("--host-run", host_run=template)
+
+    def test_should_refuse_a_host_run_template_with_a_field_inside_quotes(self):
+        self.assert_refused("outside quotes", host_run='cd "{workspace}" && bash {script}')
+
+    def test_should_refuse_a_wrong_language_code(self):
+        self.assert_refused("--lang", lang="english")
+
+    def test_should_refuse_a_port_that_is_taken(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            self.assert_refused("cannot listen on port", port=taken.getsockname()[1])
+
+    def test_should_make_the_missing_state_folders_with_mode_0700(self):
+        self.start()
+        modes = [stat.S_IMODE(folder.stat().st_mode) for folder in (self.state, self.state / SLUG)]
+        self.assertEqual(modes, [0o700, 0o700])
+
+    def test_should_give_the_state_to_the_holder_of_the_printed_token(self):
+        _, address, token = self.start(lang="ru")
+        connection = http.client.HTTPConnection(address.replace("http://", ""), timeout=CLIENT_SECONDS)
+        with contextlib.closing(connection):
+            connection.request("GET", "/api/state", headers={"X-Devenv-Panel-Token": token})
+            self.assertEqual(json.loads(connection.getresponse().read())["lang"], "ru")
+
+    def test_should_write_the_token_nowhere(self):
+        process, _, token = self.start()
+        log = self.stop(process)
+        files = [path.read_text() for path in self.root.rglob("*") if path.is_file()]
+        self.assertNotIn(token, "".join([log, *files]))
+
+    def test_should_end_cleanly_at_ctrl_c(self):
+        process, _, _ = self.start()
+        self.assertEqual((self.stop(process), process.returncode), ("", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

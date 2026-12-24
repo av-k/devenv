@@ -1,0 +1,774 @@
+"""What the owner panel knows and writes: the sessions, their ask cards, the answers, the settings.
+
+`Panel` works on the panel's own folder of one workspace, <state>/<slug>. In it a session can write only below
+`sessions/<start>/requests`: everything there is read through `safe_read` and checked by `cards`, and nothing is
+ever written there.
+"""
+
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import re
+import secrets
+import shlex
+import sys
+import unicodedata
+
+from devenv_panel import cards, safe_read
+
+SWITCH = "inbox"
+
+START_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{8}")
+
+# Start folders are never removed, so there can be many. The newest ones are read.
+MAX_START_NAMES = 20000
+MAX_STARTS_READ = 1000
+MAX_SESSION_FILE_BYTES = 16 * 1024
+MAX_SESSION_FILE_LINES = 20
+
+MAX_CARD_NAMES = 300
+MAX_CARDS_READ = 100
+MAX_NOTE_NAMES = 1000
+MAX_NOTES_READ = 100
+MAX_RECENT_PER_SESSION = 20
+# Over all sessions.
+MAX_RECENT = 50
+MAX_SESSIONS_SHOWN = 200
+MAX_SESSION_VALUE_CHARS = 300
+
+# What is looked through for the temporary name that a stopped write can leave.
+MAX_ANSWER_NAMES = 1000
+
+MAX_NOTICES = 50
+# One session, or the workspace, must not push out the notices of the others.
+MAX_NOTICES_PER_SOURCE = 10
+MAX_NOTICE_ERRORS = 10
+MAX_SHOWN_NAME_CHARS = 120
+
+# So that later.json stays below the size that parse_json_object takes.
+MAX_LATER_CARDS = 300
+
+MAX_STATE_BYTES = 2 * 1024 * 1024
+# The board reader stays below this by itself. If that ever fails, the board goes and not the cards: a session can
+# write the tickets.
+MAX_BOARD_BYTES = 512 * 1024
+
+STATION_IDS = ("plan", "review", "checks", "owner", "pr-ci", "done")
+
+HOST_RUN_FIELD = re.compile(r"\{(script|workspace)\}")
+TEMPORARY_HEX_BYTES = 8
+TEMPORARY_ENDING = re.compile(rf"[0-9a-f]{{{2 * TEMPORARY_HEX_BYTES}}}\.tmp")
+
+
+class RequestRefused(Exception):
+    """A request of the page that is not carried out. `code` is an error code of the API."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def host_run_template_error(template):
+    """Why the template of the host command cannot be used, or None."""
+    if "{script}" not in template:
+        return "it must hold {script}"
+    if re.search(r"[{}]", HOST_RUN_FIELD.sub("", template)):
+        return "it may hold no braces besides {script} and {workspace}"
+    if "$(" in template or "`" in template:
+        return "it may hold no command substitution: the panel cannot tell there whether a field stands in quotes"
+    if _has_quoted_or_escaped_field(template):
+        return "a field must stand outside quotes and not behind a backslash: the panel quotes the values itself"
+    return None
+
+
+def _has_quoted_or_escaped_field(template):
+    """Whether a field starts while a quote of the shell is open, or right behind a backslash."""
+    quote = ""
+    index = 0
+    while index < len(template):
+        character = template[index]
+        if quote and HOST_RUN_FIELD.match(template, index):
+            return True
+        if character == "\\" and quote != "'":
+            if HOST_RUN_FIELD.match(template, index + 1):
+                return True
+            index += 1
+        elif character == quote:
+            quote = ""
+        elif not quote and character in "'\"":
+            quote = character
+        index += 1
+    return False
+
+
+class Panel:
+    """One workspace's part of the state folder.
+
+    `read_board(workspace_folder_fd, now)` and `read_addons(workspace_folder_fd, switches)` read the workspace.
+    """
+
+    def __init__(self, folder, workspace, *, read_board, read_addons, lang="en", host_run=None, now=utc_now):
+        self.lang = lang
+        self._folder = folder
+        self._workspace = workspace
+        self._host_run = host_run
+        self._read_board = read_board
+        self._read_addons = read_addons
+        self._now = now
+        self._reported = set()
+
+    def read_state(self):
+        """The object of GET /api/state, before the size bound of `encode_state`."""
+        now = self._now()
+        notices = []
+        with self._opened() as folder:
+            switches = _read_switches(folder)
+            later = set(_read_later(folder))
+            starts = self._read_starts(folder, notices)
+        board, addons, workspace_notices = self._read_workspace(now, switches)
+        shown = _shown_starts(starts, notices)
+        for start in shown:
+            notices += start.notices.entries()
+        notices += workspace_notices
+        return {
+            "format": 1,
+            "now": cards.utc_time(now),
+            "lang": self.lang,
+            "workspace": {"path": self._workspace, "name": os.path.basename(self._workspace)},
+            "switches": switches,
+            "host_run_configured": self._host_run is not None,
+            "sessions": [start.session_entry() for start in shown],
+            "cards": self._card_entries(shown, later, now),
+            "recent": _newest_recent(shown),
+            "notices": _at_most(notices, MAX_NOTICES, _notice("session", "", "notices", "too-many")),
+            "board": board,
+            "addons": addons,
+        }
+
+    def answer(self, request):
+        """Writes the owner's answer to one card, once. Raises RequestRefused."""
+        content = _checked_request(request, needed=("start", "card", "card_sha256"),
+                                   optional=("choice", "text", "seen"))
+        if not _fits(content["card_sha256"], cards.DIGEST_PATTERN):
+            raise RequestRefused("bad-request")
+        with self._opened() as folder, _opened_start(folder, content["start"]) as start:
+            card, digest = _find_card(start, content["card"])
+            if content["card_sha256"] != digest:
+                raise RequestRefused("card-changed")
+            if card["kind"] not in cards.ANSWERABLE_KINDS:
+                raise RequestRefused("not-answerable")
+            if not _is_connected(start):
+                raise RequestRefused("session-not-connected")
+            answer = self._new_answer(card, digest, content)
+            with _opened(safe_read.open_subfolder(start, "answers")) as answers:
+                _repair_answer(answers, card["id"])
+                _write_once(answers, f"{card['id']}.json", answer)
+
+    def set_later(self, request):
+        """Puts a card off, or takes the mark back. Raises RequestRefused."""
+        content = _checked_request(request, needed=("start", "card", "later"))
+        if type(content["later"]) is not bool:
+            raise RequestRefused("bad-request")
+        marked = (content["start"], content["card"])
+        with self._opened() as folder:
+            with _opened_start(folder, content["start"]) as start:
+                _find_card(start, content["card"])
+            entries = [entry for entry in _read_later(folder) if entry != marked and _has_card(folder, *entry)]
+            if content["later"]:
+                entries.append(marked)
+            _write_later(folder, entries[-MAX_LATER_CARDS:])
+
+    def set_switch(self, request):
+        """Raises RequestRefused."""
+        if set(request) != {"id", "on"} or type(request["on"]) is not bool or not isinstance(request["id"], str):
+            raise RequestRefused("bad-request")
+        if request["id"] != SWITCH:
+            raise RequestRefused("no-such-switch")
+        with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
+            _write_replacing(settings, "addons.json", {"format": 1, "switches": {SWITCH: request["on"]}})
+
+    def _opened(self):
+        return _opened(safe_read.open_folder(self._folder))
+
+    def _read_starts(self, folder, notices):
+        try:
+            sessions = safe_read.open_subfolder(folder, "sessions")
+        except FileNotFoundError:
+            return []
+        with _opened(sessions):
+            names, more = safe_read.list_names(sessions, MAX_START_NAMES)
+            names = sorted(filter(START_PATTERN.fullmatch, names), key=_start_time)
+            if more or len(names) > MAX_STARTS_READ:
+                notices.append(_notice("session", "", "sessions", "too-many"))
+            starts = (_read_start(sessions, name, notices) for name in names[-MAX_STARTS_READ:])
+            return [start for start in starts if start]
+
+    def _card_entries(self, starts, later, now):
+        """In turns, the oldest card of every session first: when cards are cut from the end, a session with many
+        cards loses its own and not those of the others."""
+        entries = [(rank, card["id"], self._card_entry(start, card, digest, answer, later, now))
+                   for start in starts for rank, (card, digest, answer) in enumerate(start.cards)]
+        return [entry for _, _, entry in sorted(entries, key=lambda item: item[:2])]
+
+    def _card_entry(self, start, card, digest, answer, later, now):
+        state, answer_object = answer
+        return {
+            "start": start.name,
+            "session": start.session,
+            "agent": start.agent,
+            "role": start.role,
+            "connected": start.connected,
+            "id": card["id"],
+            "sha256": digest,
+            "state": state if start.connected else "not-connected",
+            "later": (start.name, card["id"]) in later,
+            "waiting_seconds": _seconds_since(card["created"], now),
+            "card": card,
+            "answer": answer_object,
+            "host_command": self._host_command(card),
+        }
+
+    def _host_command(self, card):
+        if self._host_run is None or card["kind"] != cards.SCRIPT_KIND:
+            return None
+        values = {"script": card["script"], "workspace": self._workspace}
+        return HOST_RUN_FIELD.sub(lambda field: shlex.quote(values[field.group(1)]), self._host_run)
+
+    def _new_answer(self, card, digest, content):
+        answer = {"format": cards.FORMAT_VERSION, "card": card["id"], "card_sha256": digest,
+                  "answered": cards.utc_time(self._now())}
+        answer.update((key, content[key]) for key in ("choice", "text", "seen") if key in content)
+        options = card.get("options", [])
+        number = content.get("choice")
+        if type(number) is int and 1 <= number <= len(options):
+            answer["choice_label"] = options[number - 1]["label"]
+        checked, errors = cards.validate_answer(answer, card)
+        if errors:
+            raise RequestRefused("bad-request")
+        return checked
+
+    def _read_workspace(self, now, switches):
+        """(board, add-ons, notices). Trouble in the workspace must not take the cards off the page."""
+        notices = []
+        board, addons = _empty_board(cards.utc_time(now)), []
+        try:
+            workspace = safe_read.open_folder(self._workspace)
+        except (OSError, safe_read.Refused):
+            return board, addons, [_notice("workspace", "", ".", "unreadable")]
+        with _opened(workspace):
+            try:
+                board = self._read_board(workspace, now)
+            except Exception as error:
+                self._report_once(f"the board cannot be read: {where_it_failed(error)}")
+                notices.append(_notice("workspace", "", "docs", "unreadable"))
+            try:
+                addons, addon_notices = self._read_addons(workspace, switches)
+                notices += addon_notices
+            except Exception as error:
+                self._report_once(f"the add-ons cannot be read: {where_it_failed(error)}")
+                notices.append(_notice("workspace", "", ".agents/addons", "unreadable"))
+        more = _notice("workspace", "", ".agents/addons", "too-many")
+        return board, addons, _at_most(notices, MAX_NOTICES_PER_SOURCE, more)
+
+    def _report_once(self, message):
+        """The page asks every two seconds."""
+        if message not in self._reported:
+            self._reported.add(message)
+            print(f"devenv panel: {message}", file=sys.stderr, flush=True)
+
+
+def encode_state(state, most_bytes=MAX_STATE_BYTES, most_board_bytes=MAX_BOARD_BYTES):
+    """The state as JSON of at most `most_bytes`. Cards that do not fit are left out from the end, with a notice. If
+    that is not enough, the board, the recent cards and the workspace's add-ons go, and last the sessions."""
+    if len(to_json(state["board"])) > most_board_bytes:
+        cut = _notice("workspace", "", "docs", "cut")
+        state = {**state, "board": _empty_board(state["now"]), "notices": _with_cut(state["notices"], cut)}
+    encoded = to_json(state)
+    if len(encoded) <= most_bytes:
+        return encoded
+    state = _with_fitting(state, "cards", most_bytes)
+    if len(to_json(state)) > most_bytes:
+        state = _without_extras(state)
+    if len(to_json(state)) > most_bytes:
+        # One character of a `session` value can take twelve bytes, so the sessions alone can be over the bound.
+        state = _with_fitting(state, "sessions", most_bytes)
+    return to_json(state)
+
+
+def _with_fitting(state, key, most_bytes):
+    """With as many entries of state[key], from the first one, as fit, and a notice that the rest is cut."""
+    entries = state[key]
+    cut = _notice("session", "", key, "cut")
+    state = {**state, key: [], "notices": _with_cut(state["notices"], cut)}
+    left = most_bytes - len(to_json(state))
+    kept = []
+    for entry in entries:
+        left -= len(to_json(entry)) + (len(", ") if kept else 0)
+        if left < 0:
+            break
+        kept.append(entry)
+    return {**state, key: kept}
+
+
+def _without_extras(state):
+    """Without the recent cards, the board and the workspace's add-ons."""
+    addons = [entry for entry in state["addons"] if entry["source"] == "panel"]
+    cut = _notice("workspace", "", ".", "cut")
+    return {**state, "recent": [], "board": _empty_board(state["now"]), "addons": addons,
+            "notices": _with_cut(state["notices"], cut)}
+
+
+def to_json(value):
+    """In ASCII: a name on the disk can hold bytes that are not UTF-8, and Python keeps them as half surrogates,
+    which only the escapes of JSON can carry."""
+    return json.dumps(value, allow_nan=False).encode("ascii")
+
+
+def where_it_failed(error):
+    """The type and the place of an error. Not its message: that can hold text of a session."""
+    place = error.__traceback__
+    while place.tb_next:
+        place = place.tb_next
+    return f"{type(error).__name__} in {os.path.basename(place.tb_frame.f_code.co_filename)}:{place.tb_lineno}"
+
+
+def shown_name(name):
+    """A file name that a session chose, fit to be shown."""
+    return "".join("\N{REPLACEMENT CHARACTER}" if _is_hidden(character) else character
+                   for character in name[:MAX_SHOWN_NAME_CHARS])
+
+
+class _Notices:
+    """The notices of one start folder."""
+
+    def __init__(self, start):
+        self._start = start
+        self._entries = []
+
+    def add(self, file, problem, errors=()):
+        self._entries.append(_notice("session", self._start, file, problem, errors))
+
+    def entries(self):
+        return _at_most(self._entries, MAX_NOTICES_PER_SOURCE, _notice("session", self._start, "requests", "too-many"))
+
+
+class _Start:
+    """One start folder: `cards` holds (card, digest, (state, answer)), `recent` the entries of the state object."""
+
+    def __init__(self, name, values, connected):
+        self.name = name
+        self.session = values.get("name") or name.rsplit(".", 2)[0]
+        self.agent = values.get("agent", "")
+        self.role = values.get("role", "")
+        self.started = values.get("started", "")
+        self.connected = connected
+        self.cards = []
+        self.recent = []
+        self.notices = _Notices(name)
+
+    def session_entry(self):
+        return {"start": self.name, "name": self.session, "agent": self.agent, "role": self.role,
+                "started": self.started, "connected": self.connected, "open_cards": len(self.cards)}
+
+
+def _read_start(sessions, name, panel_notices):
+    """None for a folder that does not count: it has no `session` file yet."""
+    try:
+        folder = safe_read.open_subfolder(sessions, name)
+    except (FileNotFoundError, safe_read.Refused):
+        return None
+    with _opened(folder):
+        try:
+            values = _read_session_values(folder)
+        except FileNotFoundError:
+            return None
+        except safe_read.Refused as refusal:
+            panel_notices.append(_notice("session", name, "session", refusal.problem))
+            return None
+        start = _Start(name, values, _is_connected(folder))
+        with _requests_of(folder, start.notices) as requests:
+            if requests is not None:
+                start.cards = [(card, digest, _answer_state(folder, card, digest, start.notices))
+                               for card, digest in _read_cards(requests, start.notices)]
+                if start.connected or start.cards:
+                    start.recent = _read_recent(requests, start)
+        return start
+
+
+def _shown_starts(starts, notices):
+    """The sessions of the page, connected ones first, then by start. Over the bound, the connected ones and then
+    the newest starts stay."""
+    listed = [start for start in starts if start.connected or start.cards]
+    if len(listed) > MAX_SESSIONS_SHOWN:
+        listed = sorted(listed, key=lambda start: (start.connected, start.started), reverse=True)
+        listed = listed[:MAX_SESSIONS_SHOWN]
+        too_many = _notice("session", "", "sessions", "too-many")
+        if too_many not in notices:
+            notices.append(too_many)
+    return sorted(listed, key=lambda start: (not start.connected, start.started))
+
+
+def _newest_recent(starts):
+    entries = (entry for start in starts for entry in start.recent)
+    return sorted(entries, key=lambda entry: entry["closed"], reverse=True)[:MAX_RECENT]
+
+
+def _read_session_values(folder):
+    raw = safe_read.read_file(folder, "session", MAX_SESSION_FILE_BYTES)
+    values = {}
+    for line in raw.decode("utf-8", "replace").split("\n")[:MAX_SESSION_FILE_LINES]:
+        key, separator, value = line.partition("=")
+        if separator:
+            values.setdefault(key, value[:MAX_SESSION_VALUE_CHARS])
+    return values
+
+
+def _is_connected(start):
+    """The launcher holds a lock on this file as long as the docker client of the session lives."""
+    try:
+        lock = os.open("alive.lock", safe_read.FILE_FLAGS, dir_fd=start)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        # Gives back the lock of a session that is gone.
+        os.close(lock)
+
+
+@contextlib.contextmanager
+def _requests_of(start, notices):
+    """The open `requests` folder, or None."""
+    try:
+        requests = safe_read.open_subfolder(start, "requests")
+    except FileNotFoundError:
+        requests = None
+    except safe_read.Refused as refusal:
+        notices.add("requests", refusal.problem)
+        requests = None
+    if requests is None:
+        yield None
+        return
+    with _opened(requests):
+        yield requests
+
+
+def _read_cards(requests, notices):
+    """[(card, digest)], oldest first."""
+    with _folder_with_ids(requests, "cards", MAX_CARD_NAMES, notices) as (folder, card_ids):
+        if len(card_ids) > MAX_CARDS_READ:
+            notices.add("cards", "too-many")
+        found = (_read_card(folder, card_id, notices) for card_id in card_ids[:MAX_CARDS_READ])
+        return [card for card in found if card]
+
+
+def _read_card(folder, card_id, notices):
+    return _read_checked(folder, "cards", card_id, cards.validate_card, "id", notices)
+
+
+def _read_recent(requests, start):
+    with _folder_with_ids(requests, "done", MAX_NOTE_NAMES, start.notices) as (folder, card_ids):
+        found = [_read_checked(folder, "done", card_id, cards.validate_closing_note, "card", start.notices)
+                 for card_id in card_ids[-MAX_NOTES_READ:]]
+    notes = sorted((note for note, _ in filter(None, found)), key=lambda note: note["closed"], reverse=True)
+    return [{"start": start.name, "session": start.session, "agent": start.agent, "id": note["card"],
+             "reason": note["reason"], "closed": note["closed"]} for note in notes[:MAX_RECENT_PER_SESSION]]
+
+
+@contextlib.contextmanager
+def _folder_with_ids(requests, folder_name, most_names, notices):
+    """(the open folder, the card ids that its file names give, sorted); (None, []) when it cannot be read."""
+    try:
+        folder = safe_read.open_subfolder(requests, folder_name)
+    except FileNotFoundError:
+        yield None, []
+        return
+    except safe_read.Refused as refusal:
+        notices.add(folder_name, refusal.problem)
+        yield None, []
+        return
+    with _opened(folder):
+        try:
+            names, more = safe_read.list_names(folder, most_names)
+        except OSError:
+            notices.add(folder_name, "unreadable")
+            names, more = [], False
+        if more:
+            notices.add(folder_name, "too-many")
+        card_ids = []
+        for name in names:
+            card_id, extension = os.path.splitext(name)
+            if name.startswith("."):
+                continue
+            if extension == ".json" and cards.CARD_ID_PATTERN.fullmatch(card_id):
+                card_ids.append(card_id)
+            else:
+                notices.add(f"{folder_name}/{shown_name(name)}", "bad-name")
+        yield folder, card_ids
+
+
+def _read_checked(folder, folder_name, card_id, validate, id_key, notices):
+    """(the checked object of <card id>.json, the digest of the file), or None with a notice."""
+    file = f"{folder_name}/{card_id}.json"
+    try:
+        raw = safe_read.read_file(folder, f"{card_id}.json", cards.MAX_FILE_BYTES)
+    except FileNotFoundError:
+        return None
+    except safe_read.Refused as refusal:
+        notices.add(file, refusal.problem)
+        return None
+    data, errors = cards.parse_json_object(raw)
+    if errors:
+        notices.add(file, "bad-json")
+        return None
+    value, errors = validate(data)
+    if not errors and value[id_key] != card_id:
+        errors = [f"{id_key}: must be the name of the file"]
+    if errors:
+        notices.add(file, "invalid", errors)
+        return None
+    return value, cards.card_digest(raw)
+
+
+def _answer_state(start, card, digest, notices):
+    """(`open`, `sent` or `changed`, the object of the answer file or None)."""
+    try:
+        with _opened(safe_read.open_subfolder(start, "answers")) as answers:
+            raw = _read_answer(answers, card["id"])
+    except FileNotFoundError:
+        return "open", None
+    except safe_read.Refused as refusal:
+        # An answer is there, so another one cannot be written.
+        notices.add(f"answers/{card['id']}.json", refusal.problem)
+        return "changed", None
+    data, errors = cards.parse_json_object(raw)
+    if errors:
+        return "changed", None
+    answer, errors = cards.validate_answer(data, card)
+    if errors:
+        return "changed", None
+    return ("sent" if answer["card_sha256"] == digest else "changed"), answer
+
+
+def _read_answer(answers, card_id):
+    """The bytes of the answer file. A `_write_once` that stopped half way leaves it with a second name, which is
+    removed here: `read_file` refuses a file with two."""
+    name = f"{card_id}.json"
+    try:
+        return safe_read.read_file(answers, name, cards.MAX_FILE_BYTES)
+    except safe_read.Refused as refusal:
+        if refusal.problem != "more-than-one-link":
+            raise
+    _remove_temporary_names(answers, name)
+    return safe_read.read_file(answers, name, cards.MAX_FILE_BYTES)
+
+
+def _repair_answer(answers, card_id):
+    with contextlib.suppress(FileNotFoundError, safe_read.Refused):
+        _read_answer(answers, card_id)
+
+
+def _remove_temporary_names(folder, name):
+    """Removes the names of `_temporary_file` that are the same file as `name`."""
+    with contextlib.suppress(OSError):
+        kept = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        names, _ = safe_read.list_names(folder, MAX_ANSWER_NAMES)
+        for other in names:
+            if _is_temporary_name_of(other, name):
+                status = os.stat(other, dir_fd=folder, follow_symlinks=False)
+                if (status.st_dev, status.st_ino) == (kept.st_dev, kept.st_ino):
+                    os.unlink(other, dir_fd=folder)
+
+
+def _is_temporary_name_of(other, name):
+    start = f".{name}."
+    return other.startswith(start) and TEMPORARY_ENDING.fullmatch(other[len(start):]) is not None
+
+
+def _checked_request(request, needed, optional=()):
+    """The request, when it has these keys and a start folder and a card id of the right form."""
+    keys = set(request)
+    if not set(needed) <= keys <= {*needed, *optional}:
+        raise RequestRefused("bad-request")
+    for key, pattern in (("start", START_PATTERN), ("card", cards.CARD_ID_PATTERN)):
+        if not _fits(request[key], pattern):
+            raise RequestRefused("bad-request")
+    return request
+
+
+@contextlib.contextmanager
+def _opened_start(folder, name):
+    """A start folder that the panel lists: it is in `sessions` and has a `session` file."""
+    try:
+        with _opened(safe_read.open_subfolder(folder, "sessions")) as sessions:
+            start = safe_read.open_subfolder(sessions, name)
+    except (FileNotFoundError, safe_read.Refused):
+        raise RequestRefused("no-such-card") from None
+    with _opened(start):
+        try:
+            _read_session_values(start)
+        except (FileNotFoundError, safe_read.Refused):
+            raise RequestRefused("no-such-card") from None
+        yield start
+
+
+def _find_card(start, card_id):
+    """(card, digest) of the file as it is now."""
+    notices = _Notices("")
+    with _requests_of(start, notices) as requests:
+        if requests is not None:
+            try:
+                with _opened(safe_read.open_subfolder(requests, "cards")) as folder:
+                    found = _read_card(folder, card_id, notices)
+            except (FileNotFoundError, safe_read.Refused):
+                found = None
+            if found:
+                return found
+    raise RequestRefused("no-such-card")
+
+
+def _has_card(folder, start_name, card_id):
+    try:
+        with _opened_start(folder, start_name) as start:
+            _find_card(start, card_id)
+    except RequestRefused:
+        return False
+    return True
+
+
+def _read_switches(folder):
+    """A missing file or key means "on". A file that cannot be read means "off", as it does for owner-ask."""
+    data, is_there = _read_own_object(folder, "settings", "addons.json")
+    if not is_there:
+        return {SWITCH: True}
+    switches = data.get("switches", {}) if data is not None else None
+    return {SWITCH: isinstance(switches, dict) and switches.get(SWITCH, True) is True}
+
+
+def _read_later(folder):
+    """[(start folder, card id)], in the order of the clicks."""
+    data, _ = _read_own_object(folder, "owner", "later.json")
+    entries = data.get("later") if data else None
+    if not isinstance(entries, list):
+        return []
+    return [(entry["start"], entry["card"]) for entry in entries if isinstance(entry, dict)
+            and _fits(entry.get("start"), START_PATTERN) and _fits(entry.get("card"), cards.CARD_ID_PATTERN)]
+
+
+def _write_later(folder, entries):
+    later = [{"start": start, "card": card_id} for start, card_id in entries]
+    with _own_subfolder(folder, "owner") as owner:
+        _write_replacing(owner, "later.json", {"format": 1, "later": later})
+
+
+def _read_own_object(folder, subfolder, name):
+    """(the object or None, whether the file is there) for a file that only the panel writes."""
+    try:
+        with _opened(safe_read.open_subfolder(folder, subfolder)) as opened:
+            raw = safe_read.read_file(opened, name, cards.MAX_FILE_BYTES)
+    except FileNotFoundError:
+        return None, False
+    except safe_read.Refused:
+        return None, True
+    data, _ = cards.parse_json_object(raw)
+    return data, True
+
+
+@contextlib.contextmanager
+def _own_subfolder(folder, name):
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(name, 0o700, dir_fd=folder)
+    with _opened(safe_read.open_subfolder(folder, name)) as opened:
+        yield opened
+
+
+def _write_replacing(folder, name, value):
+    with _temporary_file(folder, name, value) as temporary:
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+def _write_once(folder, name, value):
+    """A link, not a rename: it fails when the name is taken, also by a file that came a moment ago."""
+    with _temporary_file(folder, name, value) as temporary:
+        try:
+            os.link(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except FileExistsError:
+            raise RequestRefused("already-answered") from None
+
+
+@contextlib.contextmanager
+def _temporary_file(folder, name, value):
+    """The name of a complete file in the same folder; the name is gone at the end."""
+    temporary = f".{name}.{secrets.token_hex(TEMPORARY_HEX_BYTES)}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                         dir_fd=folder)
+    try:
+        with open(descriptor, "wb") as stream:
+            stream.write(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+            stream.flush()
+            # An empty answer file after a power cut could not be written again.
+            os.fsync(descriptor)
+        yield temporary
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=folder)
+
+
+@contextlib.contextmanager
+def _opened(descriptor):
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _notice(source, start, file, problem, errors=()):
+    shown = list(errors[:MAX_NOTICE_ERRORS])
+    if len(errors) > MAX_NOTICE_ERRORS:
+        shown.append(f"and {len(errors) - MAX_NOTICE_ERRORS} more")
+    return {"source": source, "start": start, "file": file, "problem": problem, "errors": shown}
+
+
+def _at_most(notices, most, marker):
+    """The first ones, with `marker` in the place of the rest."""
+    return notices if len(notices) <= most else [*notices[:most - 1], marker]
+
+
+def _with_cut(notices, cut):
+    return _at_most([*notices, cut], MAX_NOTICES, cut)
+
+
+def _empty_board(read_at):
+    stations = [{"id": station, "items": []} for station in STATION_IDS]
+    stations[-1]["groups"] = []
+    return {"read_at": read_at, "tickets_total": 0, "tickets_without_state": 0, "left_out": 0,
+            "stations": stations}
+
+
+def _start_time(name):
+    return name.rsplit(".", 2)[1]
+
+
+def _seconds_since(created, now):
+    moment = datetime.datetime.strptime(created, cards.TIME_FORMAT).replace(tzinfo=datetime.timezone.utc)
+    return max(0, int((now - moment).total_seconds()))
+
+
+def _fits(value, pattern):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _is_hidden(character):
+    """Control characters, direction marks, half surrogates and line separators."""
+    return unicodedata.category(character)[0] == "C" or unicodedata.category(character) in ("Zl", "Zp")

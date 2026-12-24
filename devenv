@@ -35,6 +35,7 @@ usage() {
     cat <<'EOF'
 Usage: devenv [options] [command ...]
        devenv sessions
+       devenv panel [--port N] [--lang CODE]
 
 Runs a command inside the sandbox with the current directory mounted at /app.
 With no command, opens a shell with all three agent credential volumes so you
@@ -45,6 +46,11 @@ with piped or redirected streams.
 
 Run 'devenv sessions' on the host to list active sessions on the current Docker
 daemon. Use 'devenv -- sessions' to run a command named sessions in the container.
+
+Run 'devenv panel' on the host, in the directory the sessions run in, to serve
+the owner panel: the page where you answer their ask cards. It needs python3, not
+Docker. A session gets its panel folders unless DEVENV_PANEL=off. Use
+'devenv -- panel' to run a command named panel in the container.
 
 Options:
   --build        Build the image, then exit.
@@ -79,6 +85,7 @@ Examples:
   devenv --shared codex      # Codex next to a session already running here
   devenv --role "review checkout" codex
   devenv sessions            # list sessions from any directory
+  devenv panel               # answer the sessions of this directory in a browser
 EOF
 }
 
@@ -509,6 +516,320 @@ read_run_conf() {
     fi
 }
 
+# A name of the form <base>-<checksum>: the directory's own name, cut down to
+# what docker allows in a container name, and a checksum of the full path. Two
+# checkouts called "app" in different places are different projects, and their
+# sessions must not compete for one name. cksum because it is POSIX; md5sum and
+# sha1sum are not under those names on macOS.
+project_slug() {
+    local base sum
+    base="$(printf '%s' "${1##*/}" | tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9_.-' '-')"
+    base="${base:0:40}"
+    sum="$(printf '%s' "$1" | cksum)"
+    printf '%s-%08x' "${base:-root}" "${sum%% *}"
+}
+
+# The owner panel.
+#
+# `devenv panel` serves a page with the ask cards of this directory's sessions.
+# Each start of a session gets a folder of its own under the state folder:
+# requests/ which the session writes, answers/ which it can only read, and a lock
+# that shows the panel the session is still connected.
+
+panel_state_root() {
+    local root="${DEVENV_PANEL_STATE:-}"
+    if [ -z "${root}" ]; then
+        [ -n "${XDG_STATE_HOME:-}" ] || [ -n "${HOME:-}" ] || return 1
+        root="${XDG_STATE_HOME:-${HOME:-}/.local/state}/devenv-panel"
+    fi
+    # With a trailing slash, the symbolic link test would look through the link.
+    while :; do
+        case "${root}" in
+            ?*/)  root="${root%/}" ;;
+            ?*/.) root="${root%/.}" ;;
+            *)    break ;;
+        esac
+    done
+    printf '%s' "${root}"
+}
+
+run_panel() {
+    local port="" port_set="" lang="${DEVENV_PANEL_LANG:-}" lang_set="" state workspace cmd
+    local lang_re='^[a-z]{2}$'
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --port|--lang)
+                if [ $# -lt 2 ]; then
+                    echo "devenv: $1 needs a value." >&2
+                    exit 1
+                fi
+                if [ "$1" = --port ]; then
+                    port="$2"; port_set=1
+                else
+                    lang="$2"; lang_set=1
+                fi
+                shift 2 ;;
+            --port=*)  port="${1#--port=}"; port_set=1; shift ;;
+            --lang=*)  lang="${1#--lang=}"; lang_set=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            *)  echo "devenv: unknown argument for 'devenv panel': $1" >&2
+                echo "Usage: devenv panel [--port N] [--lang CODE]" >&2
+                exit 1 ;;
+        esac
+    done
+    if [ -n "${port_set}" ] && { [[ ! "${port}" =~ ${PORT_RE} ]] || [ "${port}" -gt 65535 ]; }; then
+        echo "devenv: '${port}' is not a valid port for 'devenv panel'." >&2
+        echo "devenv: use a number from 1 to 65535, without leading zeros." >&2
+        exit 1
+    fi
+    if [ -n "${lang_set}${lang}" ] && [[ ! "${lang}" =~ ${lang_re} ]]; then
+        echo "devenv: '${lang}' is not a language code for the panel, e.g. 'en' or 'ru'." >&2
+        echo "devenv: check --lang and DEVENV_PANEL_LANG." >&2
+        exit 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "devenv: 'devenv panel' needs python3 (3.9 or newer) on the host; it is not on PATH." >&2
+        exit 1
+    fi
+    if ! state="$(panel_state_root)"; then
+        echo "devenv: no place for the panel's files: set DEVENV_PANEL_STATE or HOME." >&2
+        exit 1
+    fi
+    workspace="$(pwd -P)"
+    # The slug is worked out here alone, so the panel and the sessions cannot disagree on the folder.
+    cmd=(python3 -I "${REPO_DIR}/panel/devenv-panel" --workspace "${workspace}" --state "${state}"
+         --slug "$(project_slug "${workspace}")")
+    [ -z "${port}" ] || cmd+=(--port "${port}")
+    [ -z "${lang}" ] || cmd+=(--lang "${lang}")
+    [ -z "${DEVENV_PANEL_HOST_RUN:-}" ] || cmd+=(--host-run "${DEVENV_PANEL_HOST_RUN}")
+    exec "${cmd[@]}"
+}
+
+# The panel's part of the `docker run` line: "off" until setup_panel succeeds,
+# so the image is always told which of the two it is.
+PANEL_ARGS=(-e DEVENV_PANEL=off)
+
+# A role is free text from the command line. The panel reads a bounded part of
+# the `session` file, and a long role must not push the later lines out of it.
+PANEL_ROLE_CHARS=200
+
+# The one warning of a failed step. The session starts anyway.
+panel_off() {
+    echo "devenv: owner panel off for this start: $*" >&2
+    return 1
+}
+
+# The physical form of a path whose last parts may not exist yet.
+panel_physical_path() {
+    local path="$1" rest=""
+    case "${path}" in
+        /*) ;;
+        *)  path="${PWD}/${path}" ;;
+    esac
+    while [ ! -d "${path}" ]; do
+        rest="/${path##*/}${rest}"
+        path="${path%/*}"
+        path="${path:-/}"
+    done
+    path="$(cd -P -- "${path}" 2>/dev/null && pwd -P)" || return 1
+    path="${path%/}${rest}"
+    printf '%s' "${path:-/}"
+}
+
+# Whether $1 is $2 or lies inside it. -ef compares the directories themselves,
+# so another spelling of a name (macOS ignores case) does not get past.
+panel_within() {
+    local path="$1"
+    while :; do
+        [ "${path}" -ef "$2" ] && return 0
+        case "${path}" in /|'') return 1 ;; esac
+        path="${path%/*}"
+        path="${path:-/}"
+    done
+}
+
+# The state folder and the session's directory must not hold one another: a
+# session that holds the state folder can write every session's answers itself.
+panel_apart() {
+    local state
+    if ! state="$(panel_physical_path "$1")"; then
+        panel_off "state folder check: $1 cannot be resolved."
+    elif panel_within "${state}" "${WORKDIR}"; then
+        panel_off "state folder check: ${state} lies inside ${WORKDIR}, so this session can read and write the answers of every session."
+    elif panel_within "${WORKDIR}" "${state}"; then
+        panel_off "state folder check: this directory lies inside the panel's state folder ${state}, so this session could change the panel's files."
+    fi
+}
+
+# For a session that runs without the panel: its directory can still hold the
+# state folder that other sessions use, and the mount of /app shows it all.
+panel_warn_if_held() {
+    local root state
+    root="$(panel_state_root)" || return 0
+    [ -d "${root}" ] || return 0
+    state="$(panel_physical_path "${root}")" || return 0
+    if panel_within "${state}" "${WORKDIR}"; then
+        echo "devenv: this directory holds the owner panel's state folder ${state}:" >&2
+        echo "devenv: this session can read and write the answers of every session." >&2
+    fi
+}
+
+# A directory, not a link to one, that only the current user can enter.
+panel_private_dir() {
+    local line why
+    if [ -L "$1" ]; then
+        why="is a symbolic link"
+    elif [ ! -d "$1" ]; then
+        why="is not a directory and cannot be made"
+    elif [ ! -O "$1" ]; then
+        why="belongs to another user"
+    else
+        # `stat` differs between GNU and BSD. Characters 5 to 10 of `ls -ld` are
+        # the rights of group and others; S and T there give no access.
+        line="$(LC_ALL=C ls -ld -- "$1" 2>/dev/null)" || line=""
+        case "${line:4:6}" in
+            --[-S]--[-T]) return 0 ;;
+        esac
+        why="is open to group or others (chmod 700 it)"
+    fi
+    panel_off "state folder check: $1 ${why}."
+}
+
+# One value of the `session` file: a tab or a line break becomes a space, every
+# other control character goes. Bytes, so the host's locale changes nothing.
+panel_value() {
+    local LC_ALL=C value="$1"
+    value="${value//[$'\t\r\n']/ }"
+    value="${value//$'\xc2'[$'\x80'-$'\x9f']/}"  # U+0080 to U+009F in UTF-8
+    value="${value//[$'\x01'-$'\x1f'$'\x7f']/}"
+    printf '%s' "${value}"
+}
+
+# Removes a start folder that was never completed. Only empty directories and
+# the launcher's own two files can go.
+panel_discard() {
+    rm -f -- "$1/alive.lock" "$1/session.tmp" 2>/dev/null || :
+    rmdir -- "$1/requests/cards" "$1/requests/done" "$1/requests" "$1/answers" "$1" 2>/dev/null || :
+}
+
+# Makes this start's folders, takes its lock and sets PANEL_ARGS. Every step
+# handles its own failure: the caller's `||` switches `set -e` off in here, and
+# the panel must never keep a session from starting.
+setup_panel() {
+    local root workspace sessions settings folder dir stamp started hex tries=0
+    if ! root="$(panel_state_root)"; then
+        panel_off "state folder check: neither DEVENV_PANEL_STATE nor HOME is set."
+        return 1
+    fi
+    # The check below takes a '..' as text, but mkdir would first make what stands
+    # before it, which can be inside the directory.
+    case "/${root}/" in
+        */../*) panel_off "state folder check: the path ${root} holds a '..' part."
+                return 1 ;;
+    esac
+    # Before anything is made, so that nothing appears inside the directory.
+    panel_apart "${root}" || return 1
+    if [ ! -e "${root}" ] && [ ! -L "${root}" ]; then
+        (umask 077; mkdir -p -- "${root}") 2>/dev/null || :
+    fi
+    panel_private_dir "${root}" || return 1
+    if ! root="$(cd -P -- "${root}" 2>/dev/null && pwd -P)"; then
+        panel_off "state folder check: the state folder cannot be entered."
+        return 1
+    fi
+    # Again with the folder there, by the path that it really has.
+    panel_apart "${root}" || return 1
+    # docker splits -v at colons, and a mount it refuses would end the session.
+    case "${root}" in
+        *:*) panel_off "state folder check: ${root} has a ':' in its path, which docker cannot mount."
+             return 1 ;;
+    esac
+    workspace="${root}/$(project_slug "${WORKDIR}")"
+    if [ ! -e "${workspace}" ] && [ ! -L "${workspace}" ]; then
+        mkdir -m 700 -- "${workspace}" 2>/dev/null || :
+    fi
+    panel_private_dir "${workspace}" || return 1
+
+    sessions="${workspace}/sessions"
+    settings="${workspace}/settings"
+    for folder in "${sessions}" "${settings}"; do
+        # Another start may make it at the same moment, so the result decides.
+        [ -e "${folder}" ] || [ -L "${folder}" ] || mkdir -m 700 -- "${folder}" 2>/dev/null || :
+        if [ -L "${folder}" ] || [ ! -d "${folder}" ]; then
+            panel_off "start folder: ${folder} is not a directory and cannot be made."
+            return 1
+        fi
+    done
+    if ! stamp="$(date -u +%Y%m%dT%H%M%SZ)"; then
+        panel_off "start folder: cannot read the time."
+        return 1
+    fi
+    # A plain mkdir: a folder of an earlier start is never used again.
+    while :; do
+        printf -v hex '%04x%04x' "${RANDOM}" "${RANDOM}"
+        dir="${sessions}/${SESSION_NAME}.${stamp}.${hex}"
+        mkdir -m 700 -- "${dir}" 2>/dev/null && break
+        tries=$((tries + 1))
+        if [ "${tries}" -gt 5 ]; then
+            panel_off "start folder: cannot make a new folder in ${sessions}."
+            return 1
+        fi
+    done
+    if ! mkdir -m 700 -- "${dir}/requests" "${dir}/requests/cards" \
+            "${dir}/requests/done" "${dir}/answers" 2>/dev/null; then
+        panel_discard "${dir}"
+        panel_off "start folder: cannot make the folders in ${dir}."
+        return 1
+    fi
+
+    # fd 8 stays open through the final exec, so the lock lasts as long as the
+    # docker client does.
+    if ! (umask 077; : > "${dir}/alive.lock") 2>/dev/null ||
+            ! { exec 8<>"${dir}/alive.lock"; } 2>/dev/null; then
+        panel_discard "${dir}"
+        panel_off "lock: cannot open ${dir}/alive.lock."
+        return 1
+    fi
+    if ! lock_fd 8 2>/dev/null; then
+        exec 8<&-
+        panel_discard "${dir}"
+        panel_off "lock: cannot lock alive.lock (it takes flock or perl)."
+        return 1
+    fi
+
+    # The panel reads only folders that have this file, so it is renamed into
+    # place after the lock is taken.
+    started="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:9:2}:${stamp:11:2}:${stamp:13:2}Z"
+    if ! (
+        umask 077
+        printf 'format=1\nstart=%s\nname=%s\nagent=%s\nrole=%s\nworkdir=%s\nimage=%s\nstarted=%s\n' \
+            "$(panel_value "${dir##*/}")" "$(panel_value "${SESSION_NAME}")" "${AGENT}" \
+            "$(panel_value "${ROLE:0:${PANEL_ROLE_CHARS}}")" "$(panel_value "${WORKDIR}")" \
+            "$(panel_value "${SESSION_IMAGE}")" "${started}" > "${dir}/session.tmp" &&
+            mv -f -- "${dir}/session.tmp" "${dir}/session"
+    ) 2>/dev/null; then
+        exec 8<&-
+        panel_discard "${dir}"
+        panel_off "session file: cannot write ${dir}/session."
+        return 1
+    fi
+
+    PANEL_ARGS=(
+        -v "${dir}/requests:/run/devenv/panel/requests${MOUNT_SUFFIX}"
+        -v "${dir}/answers:/run/devenv/panel/answers${RO_OPTS}"
+        -v "${settings}:/run/devenv/panel/settings${RO_OPTS}"
+        -e DEVENV_PANEL=on
+    )
+    echo "devenv: owner panel: ${dir}" >&2
+}
+
+# Before the options: like 'sessions', 'panel' is a command of the launcher only
+# as the first word. It needs the settings above and no Docker.
+if [ "${1:-}" = panel ]; then
+    shift
+    run_panel "$@"
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --build)    set_action build; shift ;;
@@ -648,17 +969,19 @@ directory_busy() {
     exit 1
 }
 
-lock_workdir() {
+# Takes an exclusive lock on the open fd $1 without waiting. Returns 1 when
+# another process holds it, 2 when the host has no tool to lock with.
+lock_fd() {
     if command -v flock >/dev/null 2>&1; then
-        flock -n 9
+        flock -n "$1"
     elif command -v perl >/dev/null 2>&1; then
         # macOS ships Perl, which can call flock(2) on the inherited fd.
         perl -MFcntl=:flock -MErrno=EWOULDBLOCK,EAGAIN -e '
-            open(my $dir, "<&=9") or die "Cannot open work directory fd: $!\n";
-            exit 0 if flock($dir, LOCK_EX | LOCK_NB);
+            open(my $fh, "<&=$ARGV[0]") or die "Cannot open lock fd: $!\n";
+            exit 0 if flock($fh, LOCK_EX | LOCK_NB);
             exit 1 if $! == EWOULDBLOCK || $! == EAGAIN;
-            die "Cannot lock work directory: $!\n";
-        '
+            die "Cannot lock: $!\n";
+        ' "$1"
     else
         echo "devenv: directory locking requires flock or perl." >&2
         return 2
@@ -677,19 +1000,6 @@ running_sessions() {
                 printf '%s\n' "${session%% *}"
             fi
         done
-}
-
-# A name of the form <base>-<checksum>: the directory's own name, cut down to
-# what docker allows in a container name, and a checksum of the full path. Two
-# checkouts called "app" in different places are different projects, and their
-# sessions must not compete for one name. cksum because it is POSIX; md5sum and
-# sha1sum are not under those names on macOS.
-project_slug() {
-    local base sum
-    base="$(printf '%s' "${1##*/}" | tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9_.-' '-')"
-    base="${base:0:40}"
-    sum="$(printf '%s' "$1" | cksum)"
-    printf '%s-%08x' "${base:-root}" "${sum%% *}"
 }
 
 # Named on every start: an add-on changes what the session can run, and it is
@@ -826,9 +1136,9 @@ if [ -n "${MOUNT_SUFFIX}" ] && [ "${MOUNT_SUFFIX#:}" = "${MOUNT_SUFFIX}" ]; then
     exit 1
 fi
 
-# The allowlist mount already carries an option, and docker separates those
-# with commas rather than colons: ':ro,z', not ':ro:z'.
-ALLOWLIST_OPTS=":ro${MOUNT_SUFFIX:+,${MOUNT_SUFFIX#:}}"
+# A read-only mount already carries an option, and docker separates those with
+# commas rather than colons: ':ro,z', not ':ro:z'.
+RO_OPTS=":ro${MOUNT_SUFFIX:+,${MOUNT_SUFFIX#:}}"
 
 SESSION_PREFIX="devenv-$(project_slug "${WORKDIR}")-${AGENT}"
 
@@ -836,7 +1146,7 @@ SESSION_PREFIX="devenv-$(project_slug "${WORKDIR}")-${AGENT}"
 # close their copy of the fd. The final exec keeps it until docker run exits.
 if [ "${SHARED}" = "off" ]; then
     exec 9< .
-    lock_workdir || {
+    lock_fd 9 || {
         status=$?
         [ "${status}" -ne 1 ] || directory_busy ""
         echo "devenv: could not lock ${WORKDIR}." >&2
@@ -870,13 +1180,20 @@ if [[ -t 0 && -t 1 && -t 2 ]]; then
     IO_FLAGS+=(-t)
 fi
 
+# Last, when the name is known, and after every probe that would inherit fd 8.
+if [ "${DEVENV_PANEL:-}" != off ]; then
+    setup_panel || :
+else
+    panel_warn_if_held
+fi
+
 exec docker run --rm "${IO_FLAGS[@]}" --init \
     --name "${SESSION_NAME}" \
     "${LABELS[@]}" \
     --hostname devenv \
     -v "${WORKDIR}:/app${MOUNT_SUFFIX}" \
     "${CREDS[@]}" \
-    -v "${ALLOWLIST}:/etc/devenv/allowlist.txt${ALLOWLIST_OPTS}" \
+    -v "${ALLOWLIST}:/etc/devenv/allowlist.txt${RO_OPTS}" \
     -e "DEVENV_FIREWALL=${FIREWALL}" \
     -e "DEVENV_AGENT=${DEVENV_AGENT:-}" \
     -e "TERM=${TERM:-xterm-256color}" \
@@ -885,5 +1202,6 @@ exec docker run --rm "${IO_FLAGS[@]}" --init \
     "${HOST_ACCESS[@]}" \
     "${LIMITS[@]}" \
     "${ADDON_RUN[@]}" \
+    "${PANEL_ARGS[@]}" \
     "${SESSION_IMAGE}" \
     "$@"

@@ -1,0 +1,264 @@
+"""The HTTP server of the owner panel: the page, its files and the API.
+
+An answer steers an agent session, so a request must come from the page that the owner opened: every call of the
+API carries the token of this run, `Host` is the address of this server (a page of another site that points its own
+name at 127.0.0.1 has another one), and a write carries the page's `Origin`.
+"""
+
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+from pathlib import Path
+import re
+import secrets
+import socket
+import socketserver
+import sys
+import threading
+import time
+
+from devenv_panel import cards
+from devenv_panel.state import RequestRefused, encode_state, to_json, where_it_failed
+
+ADDRESS = "127.0.0.1"
+STATIC_FOLDER = Path(__file__).resolve().parent / "static"
+LANG_MARKER = b"__LANG__"
+
+TOKEN_HEADER = "X-Devenv-Panel-Token"
+TOKEN_BYTES = 32
+CONNECTION_SECONDS = 5
+# Connections that are served at the same time; one more is closed at once. A browser opens six to one address.
+MAX_CONNECTIONS = 32
+MAX_BODY_BYTES = 16 * 1024
+CONTENT_LENGTH_PATTERN = re.compile(r"[0-9]{1,8}")
+
+HTML = "text/html; charset=utf-8"
+JSON = "application/json; charset=utf-8"
+# The only files that can be served, by the path of the request.
+STATIC_FILES = {
+    "/": ("index.html", HTML),
+    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+    "/static/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
+    "/static/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+}
+API_PREFIX = "/api/"
+API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST"}
+
+HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+}
+
+STATUS_BY_CODE = {
+    "bad-request": 400, "forbidden": 403, "not-found": 404, "no-such-card": 404, "no-such-switch": 404,
+    "method-not-allowed": 405, "card-changed": 409, "already-answered": 409, "not-answerable": 409,
+    "session-not-connected": 409, "internal": 500,
+}
+
+
+def new_token():
+    return secrets.token_urlsafe(TOKEN_BYTES)
+
+
+class PanelServer(ThreadingHTTPServer):
+    """Every connection has a thread of its own: a browser keeps spare connections open, and with one thread a
+    connection that sends nothing held every other request until its time was over. The panel itself still does
+    one thing at a time (`one_at_a_time`), so two writes cannot mix. `port` 0 takes a free one.
+    """
+
+    # Another panel on the same port must fail, not share it.
+    allow_reuse_port = False
+    # A thread that waits for a slow client must not keep the program from ending.
+    daemon_threads = True
+
+    def __init__(self, panel, token, port, static_folder=STATIC_FOLDER, connection_seconds=CONNECTION_SECONDS,
+                 max_connections=MAX_CONNECTIONS):
+        self.panel = panel
+        self.token = token
+        self.static_folder = static_folder
+        self.connection_seconds = connection_seconds
+        self.one_at_a_time = threading.Lock()
+        self._free_connections = threading.BoundedSemaphore(max_connections)
+        super().__init__((ADDRESS, port), _Handler)
+
+    def process_request(self, request, client_address):
+        if not self._free_connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            # No thread was started, so none gives the place back.
+            self._free_connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._free_connections.release()
+
+    @property
+    def host(self):
+        return f"{ADDRESS}:{self.server_port}"
+
+    @property
+    def page_address(self):
+        """With the token in the fragment, which a browser does not send."""
+        return f"http://{self.host}/#t={self.token}"
+
+    def server_bind(self):
+        # HTTPServer asks the name service for the name of the address here, which can take seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        """In place of a traceback. A client that went away is no error."""
+        error = sys.exc_info()[1]
+        if not isinstance(error, (ConnectionError, socket.timeout)):
+            log_failure(error)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.timeout = self.server.connection_seconds
+        super().setup()
+        self.rfile.close()
+        deadline = time.monotonic() + self.server.connection_seconds
+        self.rfile = io.BufferedReader(_ReaderWithDeadline(self.connection, deadline))
+
+    def do_GET(self):
+        self._answer(self._get)
+
+    def do_POST(self):
+        self._answer(self._post)
+
+    def send_error(self, code, message=None, explain=None):
+        """What the base class refuses by itself: a method without a do_ function (501) and broken requests."""
+        self._send_refusal("method-not-allowed" if code == 501 else "bad-request")
+
+    def log_message(self, format, *arguments):
+        """Nothing for a request: its text comes from the client, and the page asks every two seconds."""
+
+    def _answer(self, respond):
+        try:
+            content_type, body = respond()
+        except RequestRefused as refusal:
+            self._send_refusal(refusal.code)
+        except (ConnectionError, socket.timeout):
+            raise
+        except Exception as error:
+            log_failure(error)
+            self._send_refusal("internal")
+        else:
+            self._send(200, content_type, body)
+
+    def _get(self):
+        self._check_method("GET")
+        self._check_sender()
+        if self.path == "/api/state":
+            with self.server.one_at_a_time:
+                return JSON, encode_state(self.server.panel.read_state())
+        if self.path in STATIC_FILES:
+            return self._static_file(*STATIC_FILES[self.path])
+        raise RequestRefused("not-found")
+
+    def _post(self):
+        self._check_method("POST")
+        self._check_sender()
+        self._check_header("Origin", f"http://{self.server.host}")
+        request = self._read_json_body()
+        panel = self.server.panel
+        writes = {"/api/answer": panel.answer, "/api/later": panel.set_later, "/api/switch": panel.set_switch}
+        if self.path not in writes:
+            raise RequestRefused("not-found")
+        with self.server.one_at_a_time:
+            writes[self.path](request)
+        return JSON, to_json({"ok": True})
+
+    def _check_method(self, method):
+        allowed = "GET" if self.path in STATIC_FILES else API_METHODS.get(self.path, method)
+        if method != allowed:
+            raise RequestRefused("method-not-allowed")
+
+    def _check_sender(self):
+        self._check_header("Host", self.server.host)
+        if self.path.startswith(API_PREFIX):
+            self._check_header(TOKEN_HEADER, self.server.token)
+
+    def _check_header(self, name, expected):
+        """Exactly one header with exactly this value."""
+        given = self.headers.get_all(name, [])
+        if len(given) != 1 or not hmac.compare_digest(given[0].encode("utf-8", "replace"), expected.encode("utf-8")):
+            raise RequestRefused("forbidden")
+
+    def _read_json_body(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        content_types = self.headers.get_all("Content-Type", [])
+        if len(content_types) != 1 or content_types[0].partition(";")[0].strip().lower() != "application/json":
+            raise RequestRefused("bad-request")
+        if len(lengths) != 1 or not CONTENT_LENGTH_PATTERN.fullmatch(lengths[0]) or int(lengths[0]) > MAX_BODY_BYTES:
+            raise RequestRefused("bad-request")
+        if "Transfer-Encoding" in self.headers:
+            raise RequestRefused("bad-request")
+        body = self.rfile.read(int(lengths[0]))
+        request, errors = cards.parse_json_object(body)
+        if len(body) != int(lengths[0]) or errors:
+            raise RequestRefused("bad-request")
+        return request
+
+    def _static_file(self, name, content_type):
+        try:
+            content = (self.server.static_folder / name).read_bytes()
+        except FileNotFoundError:
+            raise RequestRefused("not-found") from None
+        if content_type == HTML:
+            content = content.replace(LANG_MARKER, self.server.panel.lang.encode("ascii"))
+        return content_type, content
+
+    def _send_refusal(self, code):
+        self._send(STATUS_BY_CODE[code], JSON, to_json({"error": code}))
+
+    def _send(self, status, content_type, body):
+        self.connection.settimeout(self.server.connection_seconds)
+        self.close_connection = True
+        # The base class takes a broken request for HTTP/0.9 and would send no status and no headers.
+        self.request_version = self.protocol_version
+        # Not send_response: it adds the version of Python.
+        self.send_response_only(status)
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+class _ReaderWithDeadline(io.RawIOBase):
+    """Reads a socket until a moment. The timeout of a socket starts again with every byte, so a client that sends
+    one byte at a time would hold the next request for hours."""
+
+    def __init__(self, connection, deadline):
+        super().__init__()
+        self._connection = connection
+        self._deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("the request took too long")
+        self._connection.settimeout(left)
+        return self._connection.recv_into(buffer)
+
+
+def log_failure(error):
+    print(f"devenv panel: a request failed: {where_it_failed(error)}", file=sys.stderr, flush=True)

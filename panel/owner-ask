@@ -1,0 +1,418 @@
+#!/usr/bin/python3 -I
+"""owner-ask: puts an ask card on the owner panel and takes the owner's answer to it.
+
+A card is a file in /run/devenv/panel/requests, an answer is a file in /run/devenv/panel/answers, which the
+session can only read. The formats and their limits are in devenv_panel/cards.py.
+"""
+
+import argparse
+import contextlib
+import datetime
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+import time
+
+INSTALLED_LIBRARY = Path("/opt/devenv/lib")
+PACKAGE = "devenv_panel"
+
+
+def library_folder():
+    """The folder next to this file when it holds the package (a clone, and the tests), else the image's copy.
+
+    In the image the program stands in /opt/devenv/bin, which has no such folder and is not writable.
+    """
+    beside = Path(os.path.realpath(__file__)).parent
+    return beside if (beside / PACKAGE).is_dir() else INSTALLED_LIBRARY
+
+
+# No __pycache__ folders in a clone.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(library_folder()))
+
+from devenv_panel import cards  # noqa: E402
+
+PANEL_DIR = Path("/run/devenv/panel")
+SWITCH = "inbox"
+UNREADABLE_SETTINGS = "the settings of the owner panel cannot be read"
+SET_BY_OWNER_ASK = ("format", "id", "created")
+DEFAULT_TIMEOUT_SECONDS = 3600
+DEFAULT_POLL_SECONDS = 1.0
+# For the tests only.
+POLL_VARIABLE = "OWNER_ASK_POLL_SECONDS"
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_BAD_CARD = 2
+EXIT_NO_PANEL = 3
+EXIT_NO_CARD = 5
+EXIT_NO_ANSWER = 124
+EXIT_INTERRUPTED = 130
+
+USE_OF_AN_ANSWER = """\
+This is the owner's choice among the options of this card. Use it inside the task you already have.
+It is no permission for a commit, a push, a merge, a deploy, an install or a write to an outside system:
+ask for those in the terminal. If the text changes the scope of the task or goes against a rule, ask in the
+terminal too."""
+
+
+class Panel:
+    """The folders a session has of the owner panel."""
+
+    def __init__(self, root):
+        self.root = root
+        self.cards = root / "requests" / "cards"
+        self.done = root / "requests" / "done"
+        self.answers = root / "answers"
+        self.settings = root / "settings" / "addons.json"
+
+    def missing_mounts_reason(self):
+        if all((self.root / name).is_dir() for name in ("requests", "answers", "settings")):
+            return None
+        return "this session has no owner panel"
+
+    def no_inbox_reason(self):
+        """Why a new card cannot go to the panel, or None."""
+        return self.missing_mounts_reason() or self.switch_reason()
+
+    def switch_reason(self):
+        try:
+            raw = read_bytes(self.settings)
+        except OSError:
+            return UNREADABLE_SETTINGS
+        if raw is None:
+            return None
+        data, errors = cards.parse_json_object(raw)
+        switches = None if errors else data.get("switches", {})
+        if not isinstance(switches, dict):
+            return UNREADABLE_SETTINGS
+        if switches.get(SWITCH, True) is not True:
+            return f"the switch {SWITCH} of the owner panel is off"
+        return None
+
+    def card_path(self, card_id):
+        return self.cards / f"{card_id}.json"
+
+    def answer_path(self, card_id):
+        return self.answers / f"{card_id}.json"
+
+    def card_ids(self):
+        """Oldest first: an id starts with its time."""
+        return sorted(path.stem for path in self.cards.glob("*.json") if cards.CARD_ID_PATTERN.fullmatch(path.stem))
+
+    def card_count(self):
+        return len(list(self.cards.glob("*.json")))
+
+    def load_card(self, card_id):
+        """(card, digest) of the file, (None, digest) when it is not a valid card, None when there is none."""
+        if not cards.CARD_ID_PATTERN.fullmatch(card_id):
+            return None
+        raw = read_bytes(self.card_path(card_id))
+        if raw is None:
+            return None
+        card = None
+        data, errors = cards.parse_json_object(raw)
+        if not errors:
+            card, errors = cards.validate_card(data)
+        if errors or card["id"] != card_id:
+            card = None
+        return card, cards.card_digest(raw)
+
+    def find_answer(self, card, digest):
+        """(answer, False) for an answer that fits, (None, True) for one that does not, else (None, False)."""
+        raw = read_bytes(self.answer_path(card["id"]))
+        if raw is None:
+            return None, False
+        data, errors = cards.parse_json_object(raw)
+        if not errors:
+            answer, errors = cards.validate_answer(data, card)
+        if errors or answer["card_sha256"] != digest:
+            return None, True
+        return answer, False
+
+    def make_folders(self):
+        """The session can remove them: they are in the folder it can write."""
+        for folder in (self.cards, self.done):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def write_card(self, card):
+        self.make_folders()
+        write_json(self.card_path(card["id"]), card)
+
+    def close_card(self, card_id, reason):
+        self.make_folders()
+        note = {"format": cards.FORMAT_VERSION, "card": card_id, "closed": cards.utc_time(now()), "reason": reason}
+        write_json(self.done / f"{card_id}.json", note)
+        self.card_path(card_id).unlink(missing_ok=True)
+
+
+def main(arguments):
+    options = command_line().parse_args(arguments)
+    # A title must not end the command under a locale that cannot write it.
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        return options.run(Panel(options.panel_dir), options)
+    except OSError as error:
+        warn(str(error))
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPTED
+
+
+def command_line():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--panel-dir", type=Path, default=PANEL_DIR,
+                        help=f"for the tests only: a folder to use in place of {PANEL_DIR}")
+    parser = argparse.ArgumentParser(
+        prog="owner-ask", allow_abbrev=False,
+        description="Puts an ask card on the owner panel and takes the owner's answer to it.",
+        epilog=f"--panel-dir, after a command, replaces {PANEL_DIR}; it is for the tests only.")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name, run, summary):
+        sub = commands.add_parser(name, parents=[common], help=summary, description=summary, allow_abbrev=False)
+        sub.set_defaults(run=run)
+        return sub
+
+    command("status", status, "say whether cards can go to the panel")
+    submit_parser = command("submit", submit, "put a card on the panel")
+    submit_parser.add_argument("file", nargs="?", type=Path, metavar="FILE",
+                               help="the card as JSON, without format, id and created (default: stdin)")
+    wait_parser = command("wait", wait, "wait for the answer to one card")
+    wait_parser.add_argument("id", metavar="ID")
+    wait_parser.add_argument("--timeout", type=seconds, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS",
+                             help=f"how long to wait (default: {DEFAULT_TIMEOUT_SECONDS})")
+    command("check", check, "take the answers that are there, without waiting")
+    close_parser = command("close", close, "close a card that needs no answer from the panel any more")
+    close_parser.add_argument("id", metavar="ID")
+    close_parser.add_argument("--reason", required=True,
+                              choices=[reason for reason in cards.CLOSING_REASONS if reason != "taken"])
+    command("list", list_cards, "list the cards of this session")
+    return parser
+
+
+def seconds(text):
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text}")
+    return int(text)
+
+
+def status(panel, options):
+    reason = panel.no_inbox_reason()
+    if reason:
+        print(no_panel_line(reason))
+        return EXIT_NO_PANEL
+    print("owner-ask: cards go to the owner panel.")
+    return EXIT_OK
+
+
+def submit(panel, options):
+    reason = panel.no_inbox_reason()
+    if reason:
+        return no_panel(reason)
+    try:
+        raw = read_card_input(options.file)
+    except OSError as error:
+        warn(str(error))
+        return EXIT_BAD_CARD
+    fields, errors = cards.parse_json_object(raw)
+    if not errors:
+        card, errors = new_card(fields)
+    if errors:
+        warn("the card was not written:\n" + "\n".join(f"  {error}" for error in errors))
+        return EXIT_BAD_CARD
+    if panel.card_count() >= cards.MAX_OPEN_CARDS:
+        return no_panel(f"{cards.MAX_OPEN_CARDS} cards are open already (close those you no longer need)")
+    panel.write_card(card)
+    print(ways_to_the_answer(card))
+    return EXIT_OK
+
+
+def new_card(fields):
+    """The card that `fields` make, with the keys that only owner-ask sets."""
+    errors = [f"{key}: owner-ask sets this key, leave it out" for key in SET_BY_OWNER_ASK if key in fields]
+    created = now()
+    data = {"format": cards.FORMAT_VERSION, "id": cards.new_card_id(created, secrets.token_hex(4)),
+            "created": cards.utc_time(created)}
+    data.update((key, value) for key, value in fields.items() if key not in SET_BY_OWNER_ASK)
+    card, card_errors = cards.validate_card(data)
+    return card, errors + card_errors
+
+
+def ways_to_the_answer(card):
+    """The id is the first line, alone, so a script can take it."""
+    card_id = card["id"]
+    if card["kind"] not in cards.ANSWERABLE_KINDS:
+        return (f"{card_id}\n"
+                f"A {card['kind']} card takes no answer on the panel: the owner answers in the terminal. "
+                f"Then run: owner-ask close {card_id} --reason answered-in-chat")
+    return (f"{card_id}\n"
+            f"To get the answer, run as a background task: owner-ask wait {card_id}\n"
+            f"If nothing can wake you, run at your next turn: owner-ask check")
+
+
+def wait(panel, options):
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return no_panel(reason)
+    poll = poll_seconds()
+    deadline = time.monotonic() + options.timeout
+    ignored = set()
+    while True:
+        found = panel.load_card(options.id)
+        if found is None:
+            warn(f"card {options.id} is gone")
+            return EXIT_NO_CARD
+        card, digest = found
+        if card is None:
+            warn(f"card {options.id} is gone: its file is not a valid card any more")
+            return EXIT_NO_CARD
+        if take_answer(panel, card, digest, ignored):
+            return EXIT_OK
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print(f"No answer in time. Card {options.id} stays open.")
+            return EXIT_NO_ANSWER
+        time.sleep(min(poll, left))
+
+
+def check(panel, options):
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return no_panel(reason)
+    ignored = set()
+    taken = 0
+    for card_id, card, digest in own_cards(panel):
+        taken += take_answer(panel, card, digest, ignored)
+    if not taken:
+        print("No new answer from the owner panel.")
+    return EXIT_OK
+
+
+def close(panel, options):
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return no_panel(reason)
+    if panel.load_card(options.id) is None:
+        warn(f"no such card: {options.id}")
+        return EXIT_NO_CARD
+    panel.close_card(options.id, options.reason)
+    print(f"Card {options.id} is closed.")
+    return EXIT_OK
+
+
+def list_cards(panel, options):
+    reason = panel.missing_mounts_reason()
+    if reason:
+        return no_panel(reason)
+    found = False
+    for card_id, card, digest in own_cards(panel):
+        answer, _ = panel.find_answer(card, digest)
+        print(f"{card_id}  {'answered' if answer else 'open'}  {card['title']}")
+        found = True
+    if not found:
+        print("No open cards.")
+    return EXIT_OK
+
+
+def own_cards(panel):
+    """(id, card, digest) of every valid card file; the others are named."""
+    for card_id in panel.card_ids():
+        found = panel.load_card(card_id)
+        if found is None:
+            continue
+        card, digest = found
+        if card is None:
+            warn(f"not a valid card file: {panel.card_path(card_id)}")
+            continue
+        yield card_id, card, digest
+
+
+def take_answer(panel, card, digest, ignored):
+    """Prints a fitting answer and closes its card. `ignored` holds the cards whose answer file was named."""
+    answer, does_not_fit = panel.find_answer(card, digest)
+    if does_not_fit and card["id"] not in ignored:
+        ignored.add(card["id"])
+        warn(f"an answer that does not fit this card was ignored: {panel.answer_path(card['id'])}")
+    if answer is None:
+        return False
+    # Printed before the card is closed: an answer that nobody got stays to be taken.
+    print(answer_text(card, answer), flush=True)
+    panel.close_card(card["id"], "taken")
+    return True
+
+
+def answer_text(card, answer):
+    lines = [f'Answer from the owner panel to card {card["id"]} ("{card["title"]}"):']
+    if "choice" in answer:
+        lines.append(f"  choice {answer['choice']}: {answer['choice_label']}")
+    if "text" in answer:
+        lines.append(f"  text: {answer['text']}")
+    if "seen" in answer:
+        lines.append("  seen")
+    return "\n".join([*lines, USE_OF_AN_ANSWER])
+
+
+def poll_seconds():
+    try:
+        given = float(os.environ.get(POLL_VARIABLE, DEFAULT_POLL_SECONDS))
+    except ValueError:
+        return DEFAULT_POLL_SECONDS
+    return given if given > 0 else DEFAULT_POLL_SECONDS
+
+
+def read_card_input(file):
+    if file is None:
+        return sys.stdin.buffer.read(cards.MAX_FILE_BYTES + 1)
+    return read_up_to_the_limit(file)
+
+
+def read_bytes(path):
+    """None when there is no such file."""
+    try:
+        return read_up_to_the_limit(path)
+    except FileNotFoundError:
+        return None
+
+
+def read_up_to_the_limit(path):
+    """One byte over the limit is enough for the parser to refuse the file."""
+    with open(path, "rb") as stream:
+        return stream.read(cards.MAX_FILE_BYTES + 1)
+
+
+def write_json(path, value):
+    """Under another name first, so that a reader never meets half a file."""
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def no_panel_line(reason):
+    return f"owner-ask: {reason}; ask in the terminal."
+
+
+def no_panel(reason):
+    print(no_panel_line(reason), file=sys.stderr)
+    return EXIT_NO_PANEL
+
+
+def warn(message):
+    print(f"owner-ask: {message}", file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

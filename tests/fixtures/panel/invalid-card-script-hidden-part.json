@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "q-20261224T120512Z-b52e9f10",
+  "created": "2026-12-24T12:05:12Z",
+  "kind": "host-run",
+  "title": "Run the check on the host",
+  "question": "The container has no Docker. Run the script and the session reads its log.",
+  "script": "docs/.hidden/run.sh",
+  "blocking": true,
+  "wake": "waiter"
+}
