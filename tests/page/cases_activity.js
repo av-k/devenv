@@ -16,7 +16,14 @@ const NO_SESSIONS = 'No session with a panel is connected.';
 const SESSIONS_CUT = 'The panel reached its session limit. Some sessions may be missing.';
 const SESSIONS_UNREAD = 'The panel could not read every session.';
 const STATE_CUT = 'The answer of the panel was too large: cards or closed cards are left out.';
-const HOST_RUN_WHAT = 'Asked only. The panel cannot tell whether the script was started or has ended.';
+const HOST_RUN_OLD = 'Asked only. The panel cannot tell whether the script was started or has ended.';
+const HOST_RUN_WHAT = 'The panel knows only of a run that was started with the command of the card. ' +
+  'The exit code is that of the command. It does not prove what the script did.';
+const HOST_RUN_WHAT_RU = 'Пульт знает только о запуске командой с карточки. Код выхода — это код команды. ' +
+  'Он не доказывает, что сделал скрипт.';
+const STARTED = '2026-12-24T12:13:00Z';
+const ENDED = '2026-12-24T12:14:30Z';
+const SCRIPT = 'docs/T-12/logs/check.sh';
 const CHANGED = '! The card changed after your answer: the answer does not count. Answer in the terminal.';
 const STOP = '⛔ Answer in the terminal of the session.';
 const FAILED = '! This part of the panel failed. The other parts work.';
@@ -85,6 +92,37 @@ function assertTime(text, before, time, language = 'en') {
   assert(new RegExp(`${before}(\\S+, )?${clock}`).test(text), `no "${before}${clock}" in: ${text}`);
 }
 
+// `expected` holds each time as <ISO time>: the page writes its hour and minute, and can write the day before them.
+function assertLine(text, expected, language = 'en') {
+  const clock = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' });
+  const pattern = expected.split(/<([^<>]+Z)>/).map((piece, index) => index % 2
+    ? `(\\S+, )?${clock.format(new Date(piece))}`
+    : piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('');
+  assert(new RegExp(`^${pattern}$`).test(text), `not "${expected}" but: ${text}`);
+}
+
+// The lines of the run under one card, each with its tone.
+function runParts(node) {
+  const found = node.querySelectorAll('.run');
+  assert(found.length < 2, `two run blocks: ${textOf(node)}`);
+  return found.length ? found[0].elements : [];
+}
+
+function runTexts(page, title) {
+  return runParts(line(page, title)).map(textOf);
+}
+
+function hostRunNote(page, list) {
+  return textOf(listOf(claude(page), list).querySelector('p'));
+}
+
+// The closed card with this id.
+function closedLine(page, id) {
+  const found = tab(page).querySelectorAll('li').filter((item) => textOf(item).includes(id));
+  assert.strictEqual(found.length, 1, `not one closed line "${id}": ${textOf(tab(page))}`);
+  return found[0];
+}
+
 /* A state of a case's own */
 
 function session(name, changes = {}) {
@@ -134,6 +172,25 @@ function cardEntry(owner, number, { kind = 'choice', state = 'open', later = fal
   };
 }
 
+// A host-run card of a panel that records runs; `run` is null without a record.
+function hostRunEntry(owner, number, run = null, changes = {}) {
+  const entry = cardEntry(owner, number, { kind: 'host-run', ...changes });
+  return { ...entry, host_command: 'recorder -- bash -c check', host_command_recorded: true, run };
+}
+
+// The record of an open card, as the state holds it.
+function record(state, changes = {}) {
+  if (state === 'unusable' || state === 'not-read') return { state };
+  const end = state === 'ended' ? { ended: ENDED, exit: 0 } : {};
+  return { state, run: 1, started: STARTED, same_card: true, ...end, ...changes };
+}
+
+// A closing note with the record of a run: the record of a closed card has no `same_card`.
+function ranNote(owner, number, run, texts = { title: 'Check the totals', script: SCRIPT }) {
+  const { same_card: _, ...kept } = run;
+  return { ...closedNote(owner, number), run: { ...kept, ...texts } };
+}
+
 function closedNote(owner, number, reason = 'taken') {
   const id = `q-20261224T110000Z-${String(number).padStart(8, '0')}`;
   const closed = `2026-12-24T11:${String(number).padStart(2, '0')}:00Z`;
@@ -180,7 +237,10 @@ module.exports = (it) => {
     for (const entry of page.state.cards) entry.card.title = `card ${entry.id.slice(-4)}`;
     page.state.sessions.push(session('claude-2'));
     await onActivity(page);
-    const shown = () => tab(page).querySelectorAll('.head, li, .quiet').map(textOf);
+    // Without the run lines: those name the end of a command, and have cases of their own.
+    const withoutRuns = (node) => node.querySelectorAll('.run').reduce((text, run) => text.replace(textOf(run), ''),
+      textOf(node));
+    const shown = () => tab(page).querySelectorAll('.head, li, .quiet').map(withoutRuns);
     assert(shown().length > 8, textOf(tab(page)));
     for (const text of shown()) assert(!CLAIMS.test(text), text);
     await page.chooseLanguage('ru');
@@ -201,10 +261,12 @@ module.exports = (it) => {
     assert(!sent.includes('waits'), sent);
   });
 
-  it('should say of a host run that it was only asked for, with its script and time', async (page) => {
+  it('should say of a host run of an older panel that it was only asked for, with its script and time', async (page) => {
+    for (const entry of page.state.cards) delete entry.run;
     await onActivity(page);
     const list = listOf(codex(page), HOST_RUNS);
-    assert(textOf(list).includes(HOST_RUN_WHAT), textOf(list));
+    assert(textOf(list).includes(HOST_RUN_OLD), textOf(list));
+    assert.strictEqual(list.querySelectorAll('.run').length, 0, textOf(list));
     const asked = line(page, 'Run the integration tests');
     assert.strictEqual(asked.querySelector('code').textContent, 'docs/T-7-reports/logs/itests-reports.sh');
     assertTime(textOf(asked), 'asked at ', '2026-12-24T12:12:00Z');
@@ -540,6 +602,7 @@ module.exports = (it) => {
     const lost = session('claude-3', { connected: false });
     page.state.sessions.push(session('claude-2', { open_cards: 0 }), lost);
     page.state.cards.push(cardEntry(lost, 1));
+    for (const entry of page.state.cards) delete entry.run;
     page.state.sessions[0].open_cards = 9;
     page.state.notices.push(stateNotice('session', 'sessions', 'cut'), stateNotice('workspace', '.', 'cut'));
     await onActivity(page);
@@ -594,7 +657,8 @@ module.exports = (it) => {
     assert.strictEqual(page.reads, reads);
   });
 
-  it('should say in Russian that a host run was only asked for', async (page) => {
+  it('should say in Russian that a host run of an older panel was only asked for', async (page) => {
+    for (const entry of page.state.cards) delete entry.run;
     await onActivity(page);
     await page.chooseLanguage('ru');
     const list = listOf(codex(page), 'Просят запустить на хосте');
@@ -690,4 +754,281 @@ module.exports = (it) => {
     await page.click(page.byId('card-details').querySelector('.send'));
     assert.strictEqual(page.writes.length, 1);
   });
+
+  /* What was recorded of a run */
+
+  const RUNS = [
+    ['has no record', null,
+      ['No start is recorded. A run with another command is not seen here.', ''],
+      'Начало запуска не записано. Запуск другой командой здесь не виден.'],
+    ['has started', record('started'),
+      [`start recorded at <${STARTED}>, no end yet`, ''],
+      `начало записано в <${STARTED}>, конца ещё нет`],
+    ['has no recorded end', record('no-end'),
+      [`start recorded at <${STARTED}>, the end was not recorded. The panel cannot tell whether the command still runs.`,
+        'warn'],
+      `начало записано в <${STARTED}>, конец не записан. Выполняется ли команда ещё, пульт не знает.`],
+    ['has ended with 0', record('ended'),
+      [`start recorded at <${STARTED}>, end recorded at <${ENDED}> with exit code 0`, ''],
+      `начало записано в <${STARTED}>, конец записан в <${ENDED}> с кодом выхода 0`],
+    ['has ended with 3', record('ended', { exit: 3 }),
+      [`start recorded at <${STARTED}>, end recorded at <${ENDED}> with exit code 3`, 'warn'],
+      `начало записано в <${STARTED}>, конец записан в <${ENDED}> с кодом выхода 3`],
+    ['has a record that cannot be read', record('unusable'),
+      ['The record of the run cannot be read.', 'warn'],
+      'Запись о запуске не читается.'],
+    ['has a record that the panel did not look for', record('not-read'),
+      ['The panel did not look for a record of this run: there are too many cards for one read.', ''],
+      'Пульт не искал запись об этом запуске: карточек слишком много для одного чтения.']
+  ];
+  for (const [what, run, [english, tone], russian] of RUNS) {
+    it(`should say of a host run that it ${what}, in both languages`, async (page) => {
+      const owner = session('claude-1');
+      only(page, [owner], { cards: [hostRunEntry(owner, 1, run)] });
+      await onActivity(page);
+      const parts = runParts(line(page, 'card 1'));
+      assert.strictEqual(parts.length, 1, textOf(line(page, 'card 1')));
+      assertLine(textOf(parts[0]), english);
+      assert.strictEqual(parts[0].className, tone);
+      assert.strictEqual(hostRunNote(page, HOST_RUNS), HOST_RUN_WHAT);
+      await page.chooseLanguage('ru');
+      assertLine(runTexts(page, 'card 1').join('|'), russian, 'ru');
+      assert.strictEqual(hostRunNote(page, 'Просят запустить на хосте'), HOST_RUN_WHAT_RU);
+    });
+  }
+
+  const NO_RECORDS = [
+    ['no template is set', false, { host_command: null, host_command_recorded: false },
+      'No start is recorded. The card shows no command: no command template is set.',
+      'Начало запуска не записано. Команды на карточке нет: шаблон команды не задан.'],
+    ['its command has no recorder', true, { host_command_recorded: false },
+      'No start is recorded. The command of this card has no recorder.',
+      'Начало запуска не записано. В команде этой карточки нет программы записи.']
+  ];
+  for (const [what, isConfigured, changes, english, russian] of NO_RECORDS) {
+    it(`should say why no start is recorded when ${what}`, async (page) => {
+      const owner = session('claude-1');
+      only(page, [owner], { cards: [{ ...hostRunEntry(owner, 1), ...changes }] });
+      page.state.host_run_configured = isConfigured;
+      await onActivity(page);
+      assert.deepStrictEqual(runTexts(page, 'card 1'), [english]);
+      assert.strictEqual(runParts(line(page, 'card 1'))[0].className, '');
+      await page.chooseLanguage('ru');
+      assert.deepStrictEqual(runTexts(page, 'card 1'), [russian]);
+    });
+  }
+
+  it('should show a record also after the template was taken away', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], { cards: [{ ...hostRunEntry(owner, 1, record('started')), host_command: null }] });
+    page.state.host_run_configured = false;
+    await onActivity(page);
+    assertLine(runTexts(page, 'card 1').join('|'), `start recorded at <${STARTED}>, no end yet`);
+  });
+
+  it('should give the number of a run from the second one on', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], {
+      cards: [hostRunEntry(owner, 1, record('started', { run: 1 })), hostRunEntry(owner, 2, record('started', { run: 2 }))]
+    });
+    await onActivity(page);
+    const start = `start recorded at <${STARTED}>, no end yet`;
+    assertLine(runTexts(page, 'card 1').join('|'), start);
+    assertLine(runTexts(page, 'card 2').join('|'), `run 2 · ${start}`);
+    await page.chooseLanguage('ru');
+    assertLine(runTexts(page, 'card 2').join('|'), `запуск 2 · начало записано в <${STARTED}>, конца ещё нет`, 'ru');
+  });
+
+  it('should say that the command of a run was copied from another version of the card', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], {
+      cards: [hostRunEntry(owner, 1, record('ended', { same_card: false })), hostRunEntry(owner, 2, record('ended'))]
+    });
+    await onActivity(page);
+    assert.strictEqual(runTexts(page, 'card 1')[1],
+      'The command of this run was copied from another version of the card.');
+    assert.strictEqual(runTexts(page, 'card 2').length, 1, runTexts(page, 'card 2').join('|'));
+    await page.chooseLanguage('ru');
+    assert.strictEqual(runTexts(page, 'card 1')[1], 'Команда этого запуска была скопирована с другой версии карточки.');
+  });
+
+  it('should show the run line on a sent and on a changed host-run card', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], {
+      cards: [hostRunEntry(owner, 1, record('started'), { state: 'sent' }),
+        hostRunEntry(owner, 2, record('started'), { state: 'changed' })]
+    });
+    await onActivity(page);
+    for (const title of ['card 1', 'card 2']) assert.strictEqual(runTexts(page, title).length, 1, title);
+  });
+
+  it('should give a card of another kind no run line', async (page) => {
+    const owner = session('claude-1');
+    const lost = session('claude-2', { connected: false });
+    only(page, [owner, lost], {
+      cards: [{ ...cardEntry(owner, 1), run: record('started') }, { ...cardEntry(lost, 2), run: null }]
+    });
+    await onActivity(page);
+    assert.strictEqual(tab(page).querySelectorAll('.run').length, 0, textOf(tab(page)));
+  });
+
+  it('should give a host run of an older panel no run line, in a list or under a lost session', async (page) => {
+    const owner = session('claude-1');
+    const lost = session('claude-2', { connected: false });
+    only(page, [owner, lost], {
+      cards: [cardEntry(owner, 1, { kind: 'host-run' }), cardEntry(lost, 2, { kind: 'host-run' })]
+    });
+    await onActivity(page);
+    assert.strictEqual(tab(page).querySelectorAll('.run').length, 0, textOf(tab(page)));
+    assert.strictEqual(hostRunNote(page, HOST_RUNS), HOST_RUN_OLD);
+  });
+
+  it('should show under a lost session the title and the run of a host-run card', async (page) => {
+    const lost = session('claude-1', { connected: false });
+    only(page, [lost], { cards: [hostRunEntry(lost, 1, record('ended', { exit: 3 })), cardEntry(lost, 2)] });
+    await onActivity(page);
+    const ran = line(page, 'card 1');
+    assertLine(runTexts(page, 'card 1').join('|'),
+      `start recorded at <${STARTED}>, end recorded at <${ENDED}> with exit code 3`);
+    assert.strictEqual(runParts(ran)[0].className, 'warn');
+    assert.strictEqual(textOf(ran), `card 1${runTexts(page, 'card 1')[0]}`);
+    assert.strictEqual(textOf(line(page, 'card 2')), 'card 2');
+    assert.strictEqual(block(page, 'Claude · claude-1').querySelectorAll('h3, p').length, 0, textOf(tab(page)));
+  });
+
+  it('should keep the warning of a run plain on a put-off card', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], { cards: [hostRunEntry(owner, 1, record('ended', { exit: 3 }), { later: true })] });
+    await onActivity(page);
+    assert.strictEqual(runParts(line(page, 'card 1'))[0].className, '');
+  });
+
+  it('should say nothing of success at exit code 0', async (page) => {
+    const owner = session('claude-1');
+    const other = session('claude-2');
+    only(page, [owner, other], {
+      cards: [hostRunEntry(owner, 1, record('ended'))],
+      recent: [ranNote(owner, 9, record('ended')), ranNote(other, 8, record('ended'))]
+    });
+    await onActivity(page);
+    for (const language of ['en', 'ru']) {
+      await page.chooseLanguage(language);
+      const shown = textOf(tab(page));
+      assert(!/succe|\bok\b|passed|\bfine\b|✓|успе|удачн|готово/i.test(shown), shown);
+      // The frame of the tab has lines of its own for a problem, which are hidden.
+      assert.strictEqual(tab(page).querySelectorAll('.ok, .warn, .bad').filter((node) => node.isShown()).length, 0,
+        shown);
+      const runs = tab(page).querySelectorAll('.run');
+      assert.strictEqual(runs.length, 3, shown);
+      for (const part of runs.flatMap((node) => node.elements)) assert.strictEqual(part.className, '', textOf(part));
+    }
+  });
+
+  it('should show the end of a run with the next state', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], { cards: [hostRunEntry(owner, 1, record('started'))] });
+    await onActivity(page);
+    page.state.cards[0].run = record('ended', { exit: 3 });
+    await page.poll();
+    assert(runTexts(page, 'card 1')[0].includes('with exit code 3'), runTexts(page, 'card 1')[0]);
+  });
+
+  it('should show under a closed card the last recorded run of its id, with title and script', async (page) => {
+    const owner = session('claude-1');
+    const note = ranNote(owner, 9, record('ended', { run: 2, exit: 3 }));
+    only(page, [owner], { cards: [cardEntry(owner, 1)], recent: [note] });
+    await onActivity(page);
+    const closed = closedLine(page, note.id);
+    const [texts, status] = runParts(closed);
+    assert.strictEqual(textOf(texts), `Check the totals · ${SCRIPT}`);
+    assert.strictEqual(texts.querySelector('code').textContent, SCRIPT);
+    assertLine(textOf(status), 'last recorded run of this card id · run 2 · ' +
+      `start recorded at <${STARTED}>, end recorded at <${ENDED}> with exit code 3`);
+    assert.deepStrictEqual([status.className, runParts(closed).length], ['warn', 2]);
+    await page.chooseLanguage('ru');
+    assertLine(textOf(runParts(closedLine(page, note.id))[1]), 'последний записанный запуск с этим id карточки · ' +
+      `запуск 2 · начало записано в <${STARTED}>, конец записан в <${ENDED}> с кодом выхода 3`, 'ru');
+  });
+
+  it('should show the run of a closed card without a title', async (page) => {
+    const owner = session('claude-1');
+    const note = ranNote(owner, 9, record('no-end'), {});
+    only(page, [owner], { cards: [cardEntry(owner, 1)], recent: [note] });
+    await onActivity(page);
+    const parts = runParts(closedLine(page, note.id));
+    assert.strictEqual(parts.length, 1, parts.map(textOf).join('|'));
+    assert(textOf(parts[0]).startsWith('last recorded run of this card id · start recorded at '), textOf(parts[0]));
+    assert.strictEqual(parts[0].className, 'warn');
+  });
+
+  for (const [state, text] of [['unusable', 'The record of the run cannot be read.'],
+    ['not-read', 'The panel did not look for a record of this run: there are too many cards for one read.']]) {
+    it(`should say of a closed card that its record is ${state}`, async (page) => {
+      const owner = session('claude-1');
+      const note = { ...closedNote(owner, 9), run: record(state) };
+      only(page, [owner], { cards: [cardEntry(owner, 1)], recent: [note] });
+      await onActivity(page);
+      assert.deepStrictEqual(runParts(closedLine(page, note.id)).map(textOf),
+        [`last recorded run of this card id · ${text}`]);
+    });
+  }
+
+  it('should leave the line of a closed card without a record as it was', async (page) => {
+    const owner = session('claude-1');
+    const quiet = session('claude-2');
+    only(page, [owner, quiet], { cards: [cardEntry(owner, 1)], recent: [closedNote(owner, 9), closedNote(quiet, 8)] });
+    await onActivity(page);
+    assert.strictEqual(tab(page).querySelectorAll('.run').length, 0, textOf(tab(page)));
+    assert.strictEqual(closedLine(page, closedNote(owner, 9).id).elements.length, 1);
+  });
+
+  it('should show the run of the last closed card of a quiet session', async (page) => {
+    const owner = session('claude-1');
+    only(page, [owner], { recent: [ranNote(owner, 9, record('ended'))] });
+    await onActivity(page);
+    const quiet = tab(page).querySelector('.quiet');
+    assert.deepStrictEqual(runParts(quiet).map(textOf).map((text) => text.split(' · ')[0]),
+      ['Check the totals', 'last recorded run of this card id']);
+  });
+
+  it('should show markup in the title and the script of a record as text', async (page) => {
+    const owner = session('claude-1');
+    const texts = { title: `title ${MARKUP}`, script: `script ${MARKUP}` };
+    only(page, [owner], { cards: [cardEntry(owner, 1)], recent: [ranNote(owner, 9, record('ended'), texts)] });
+    await onActivity(page);
+    for (const value of Object.values(texts)) assert(textOf(tab(page)).includes(value), `not as text: ${value}`);
+    assert.deepStrictEqual(['img', 'b'].map((name) => page.document.querySelectorAll(name).length), [0, 0]);
+  });
+
+  // The words of the tab that the Help quotes.
+  const QUOTED = {
+    en: ['No start is recorded', 'no end yet', 'the end was not recorded', 'end recorded at', 'with exit code',
+      'The command of this run was copied from another version of the card', 'The record of the run cannot be read',
+      'The panel did not look for a record of this run', 'the card shows no command', 'no command template is set',
+      'the command of the card has no recorder', 'last recorded run', 'run 2'],
+    ru: ['Начало запуска не записано', 'конца ещё нет', 'конец не записан', 'конец записан в', 'с кодом выхода',
+      'Команда этого запуска была скопирована с другой версии карточки', 'Запись о запуске не читается',
+      'Пульт не искал запись об этом запуске', 'на карточке нет команды', 'шаблон команды не задан',
+      'в команде карточки нет программы записи', 'последний записанный запуск', 'запуск 2']
+  };
+  for (const [language, phrases] of Object.entries(QUOTED)) {
+    it(`should explain the lines of a run in the Help, in "${language}"`, async (page) => {
+      await page.start();
+      await page.chooseLanguage(language);
+      await page.openTab('help');
+      const help = textOf(page.tab('help'));
+      for (const phrase of phrases) assert(help.includes(phrase), `the Help does not say "${phrase}"`);
+      // What a record does not prove, and what the codes are.
+      for (const claim of language === 'en'
+        ? ['A record does not prove what the script did', 'is not seen', 'Exit code 125', 'not a guarantee',
+          '126 or 127', '128 plus the number of the signal', 'Ctrl-C before the command began',
+          'still shows the last run that was recorded']
+        : ['Запись не доказывает, что сделал скрипт', 'не виден', 'Код выхода 125', 'ничего не гарантирует',
+          '126 или 127', '128 плюс номер сигнала', 'Ctrl-C до начала команды',
+          'по-прежнему показывает последний записанный запуск']) {
+        assert(help.includes(claim), `the Help does not say "${claim}"`);
+      }
+      assert(!help.includes('devenv-host-run'), 'the name can also stand in the path of a script');
+    });
+  }
 };

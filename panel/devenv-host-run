@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""devenv-host-run RECORD DIGEST -- COMMAND...: runs COMMAND and records its start and its end for the owner panel.
+
+The owner starts it: it stands in front of the command that the panel shows on a host-run card. RECORD is
+<state>/<slug>/sessions/<start>/runs/<card id>, DIGEST the SHA-256 of the card file that the page showed.
+
+COMMAND must run as it would without this program: in the same process group, with the same streams, umask and
+environment. This program then ends as COMMAND did: with its exit code, or by the signal that ended it. A record that
+cannot be written is said on stderr and stops nothing. Only wrong arguments, and another run of the same card that this
+program still waits for, end it before COMMAND starts, with 125.
+"""
+
+import contextlib
+import datetime
+import errno
+import fcntl
+import os
+import resource
+import secrets
+import select
+import signal
+import sys
+import time
+
+# No __pycache__ folders in a clone.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from devenv_panel import cards, host_runs, own_files, safe_read  # noqa: E402
+
+# As `env` and `timeout` use them.
+EXIT_REFUSED = 125
+EXIT_NOT_RUNNABLE = 126
+EXIT_NOT_FOUND = 127
+# The record has this plus the number of the signal that ended COMMAND, as `$?` in a shell.
+EXIT_SIGNAL_BASE = 128
+# prctl(2), Linux.
+PR_SET_DUMPABLE = 4
+
+# The terminal sends them to COMMAND too. TERM is not here: it ends this program, and the record then has no end.
+OUTLIVED_SIGNALS = (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP)
+# Python ignores them from its start, and a program inherits that.
+SIGNALS_THAT_PYTHON_IGNORES = (signal.SIGPIPE, signal.SIGXFSZ)
+FIRST_ENVIRONMENT = "/proc/self/environ"
+
+# The panel holds the `.alive` lock for a moment when it tests it.
+ALIVE_SECONDS = 1.0
+ALIVE_POLL_SECONDS = 0.01
+
+
+class NothingRuns(Exception):
+    """The one line that says why COMMAND is not started."""
+
+
+def main(arguments):
+    fill_closed_streams()
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        # Before COMMAND starts, Ctrl-C ends this program at once and without a traceback.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        start, card_id, digest, command = checked(arguments)
+        record = locked_record(start, card_id, digest)
+    except NothingRuns as reason:
+        say(f"{reason}; nothing was started")
+        return EXIT_REFUSED
+    return run(command, record)
+
+
+def fill_closed_streams():
+    """Else a file of the record gets the number 0, 1 or 2, and a message goes into it. COMMAND still gets the stream
+    closed, as without this program: Python closes these at the start of another program."""
+    for stream in (0, 1, 2):
+        try:
+            os.fstat(stream)
+        except OSError:
+            # Takes the lowest free number, which is this one.
+            os.open(os.devnull, os.O_RDWR)
+
+
+def checked(arguments):
+    """(the open start folder, the card id, the digest, COMMAND)."""
+    if len(arguments) < 4 or arguments[2] != "--":
+        raise NothingRuns("wrong arguments, it must be: RECORD DIGEST -- COMMAND")
+    record, digest, _, *command = arguments
+    runs, card_id = os.path.split(record)
+    start, runs_name = os.path.split(runs)
+    sessions, start_name = os.path.split(start)
+    if not (os.path.isabs(record) and os.path.normpath(record) == record
+            and cards.CARD_ID_PATTERN.fullmatch(card_id) and runs_name == host_runs.FOLDER
+            and own_files.START_PATTERN.fullmatch(start_name) and os.path.basename(sessions) == "sessions"):
+        raise NothingRuns("the path of the record is not one that the owner panel makes")
+    if not cards.DIGEST_PATTERN.fullmatch(digest):
+        raise NothingRuns("the digest of the card is not one")
+    return opened_start(start), card_id, digest, command
+
+
+def opened_start(path):
+    try:
+        start = safe_read.open_folder(path)
+        for name in ("requests", "answers"):
+            os.close(safe_read.open_subfolder(start, name))
+    except (OSError, safe_read.Refused):
+        raise NothingRuns("the folder of the session is not there, or it is not one of the owner panel") from None
+    if os.fstat(start).st_uid != os.geteuid():
+        raise NothingRuns("the folder of the session belongs to another user")
+    return start
+
+
+def locked_record(start, card_id, digest):
+    """The record of this run, or None with a warning when there can be none."""
+    try:
+        with own_files.own_subfolder(start, host_runs.FOLDER) as folder:
+            # Its own descriptor: like those of the locks, it stays open until this program ends.
+            runs = os.dup(folder)
+        if not try_lock(open_lock(runs, host_runs.lock_name(card_id))):
+            raise NothingRuns("the command of this card still runs")
+        values = first_values(start, runs, card_id, digest)
+        alive = open_lock(runs, host_runs.alive_name(card_id))
+        take_alive(alive)
+        return Record(runs, card_id, alive, values)
+    except NothingRuns:
+        raise
+    except Exception as error:
+        say_not_recorded(error)
+        return None
+
+
+def open_lock(runs, name):
+    return os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=runs)
+
+
+def try_lock(lock):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def take_alive(lock):
+    end = time.monotonic() + ALIVE_SECONDS
+    while not try_lock(lock):
+        if time.monotonic() >= end:
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+        time.sleep(ALIVE_POLL_SECONDS)
+
+
+def last_record(runs, card_id):
+    """None also for a record that cannot be used."""
+    try:
+        return host_runs.read_record(runs, card_id)
+    except (OSError, safe_read.Refused, host_runs.BadRecord):
+        return None
+
+
+def first_values(start, runs, card_id, digest):
+    last = last_record(runs, card_id)
+    number = min(last["run"] + 1, host_runs.MAX_RUN_NUMBER) if last else 1
+    return {"format": host_runs.FORMAT_VERSION, "card": card_id, "card_sha256": digest, "run": number,
+            "run_id": secrets.token_hex(host_runs.RUN_ID_BYTES), **card_texts(start, card_id, digest)}
+
+
+def card_texts(start, card_id, digest):
+    """The title and the script, for the time after the card is closed; {} when the card is not the one that the owner
+    saw."""
+    try:
+        with own_files.opened(safe_read.open_subfolder(start, "requests")) as requests, \
+                own_files.opened(safe_read.open_subfolder(requests, "cards")) as folder:
+            raw = safe_read.read_file(folder, f"{card_id}.json", cards.MAX_FILE_BYTES)
+    except (OSError, safe_read.Refused):
+        return {}
+    if cards.card_digest(raw) != digest:
+        return {}
+    data, errors = cards.parse_json_object(raw)
+    card, errors = (None, errors) if errors else cards.validate_card(data)
+    if errors or card["kind"] != cards.SCRIPT_KIND:
+        return {}
+    return {"title": card["title"], "script": card["script"]}
+
+
+class Record:
+    """The record of this run. Neither write stops anything."""
+
+    def __init__(self, runs, card_id, alive, values):
+        self._runs = runs
+        self._card_id = card_id
+        self._alive = alive
+        self._values = values
+
+    def write_start(self):
+        """Whether it was written."""
+        try:
+            self._values["started"] = now()
+            self._write()
+        except Exception as error:
+            say_not_recorded(error)
+            # Else a run before this one, whose end is not recorded, would be shown as running.
+            os.close(self._alive)
+            return False
+        return True
+
+    def write_end(self, code):
+        try:
+            self._values.update(ended=now(), exit=code)
+            last = last_record(self._runs, self._card_id)
+            if last is None or last["run_id"] != self._values["run_id"]:
+                say("the end of this run is not recorded: its record was changed or removed")
+                return
+            self._write()
+        except Exception as error:
+            say(f"the end of this run is not recorded: {reason_of(error)}")
+
+    def _write(self):
+        own_files.write_replacing(self._runs, host_runs.record_name(self._card_id), self._values)
+
+
+def run(command, record):
+    """Starts COMMAND, waits for it and ends as it did: returns its exit code, or ends by the same signal."""
+    given_child_signal = signal.getsignal(signal.SIGCHLD)
+    # When it is ignored, as a shell can pass it on, the system keeps no exit code.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    try:
+        child, start_line = waiting_child(command, given_child_signal)
+    except OSError as error:
+        say(f"cannot start the command: {error.strerror}")
+        return EXIT_NOT_RUNNABLE
+    # From here on a Ctrl-C reaches the child, which ends by it, also before COMMAND starts.
+    for number in OUTLIVED_SIGNALS:
+        signal.signal(number, lambda *_: None)
+    let_go_of_input_and_output()
+    if record and not record.write_start():
+        record = None
+    # It fails when a Ctrl-C ended the child already.
+    with contextlib.suppress(OSError):
+        os.write(start_line, b"\n")
+    os.close(start_line)
+    _, status = os.waitpid(child, 0)
+    ended_by = os.WTERMSIG(status) if os.WIFSIGNALED(status) else None
+    code = EXIT_SIGNAL_BASE + ended_by if ended_by else os.WEXITSTATUS(status)
+    if record:
+        record.write_end(code)
+    if ended_by:
+        end_by(ended_by)
+    return code
+
+
+def waiting_child(command, given_child_signal):
+    """(the process that becomes COMMAND, the pipe on which it waits for one byte).
+
+    The process is there before the start is recorded, so there is no moment in which a Ctrl-C is lost: before the fork
+    it ends this program, and after it the child. When this program ends early, the child reads the end of the pipe, and
+    COMMAND does not start.
+    """
+    waits_on, start_line = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(start_line)
+        become(command, waits_on, given_child_signal)
+    os.close(waits_on)
+    return child, start_line
+
+
+def let_go_of_input_and_output():
+    """Only COMMAND holds them from here on: when it closes its input, the program that feeds it must see that."""
+    with contextlib.suppress(OSError):
+        with own_files.opened(os.open(os.devnull, os.O_RDWR)) as nothing:
+            for stream in (0, 1):
+                os.dup2(nothing, stream)
+
+
+def end_by(number):
+    """Ends this program by the signal that ended COMMAND. After a Ctrl-C a shell goes on with its next command when it
+    sees an exit code, also 130, and stops when it sees the signal. Returns only when the signal does not end it."""
+    leave_no_core()
+    # Not allowed for KILL, which needs neither.
+    with contextlib.suppress(OSError, ValueError):
+        signal.signal(number, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {number})
+    with contextlib.suppress(OSError):
+        os.kill(os.getpid(), number)
+
+
+def leave_no_core():
+    """COMMAND leaves its core. One of this program would only be in its way, and it holds the owner's environment."""
+    with contextlib.suppress(OSError, ValueError):
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # Linux hands a core to a program of `core_pattern` without a look at that limit. No such call elsewhere.
+    with contextlib.suppress(Exception):
+        # Loaded only here: it is not needed for a command that ends by itself.
+        import ctypes
+        # The call takes its arguments as `unsigned long`, and ctypes would pass a plain number as `int`.
+        nothing = ctypes.c_ulong(0)
+        ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, nothing, nothing, nothing, nothing)
+
+
+def become(command, waits_on, given_child_signal):
+    """Never returns. Not `subprocess`: it would close the streams above 2 that the owner's shell gave."""
+    code = EXIT_NOT_RUNNABLE
+    try:
+        if os.read(waits_on, 1):
+            for number in SIGNALS_THAT_PYTHON_IGNORES:
+                signal.signal(number, signal.SIG_DFL)
+            signal.signal(signal.SIGCHLD, given_child_signal)
+            take_back_the_locale()
+            os.execvp(command[0], command)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        code = EXIT_NOT_FOUND
+        say_not_started(error)
+    except OSError as error:
+        say_not_started(error)
+    finally:
+        os._exit(code)
+
+
+def say_not_started(error):
+    # At their defaults they would end this process, and not with its code, when nobody reads the message.
+    for number in SIGNALS_THAT_PYTHON_IGNORES:
+        signal.signal(number, signal.SIG_IGN)
+    say(f"cannot start the command: {error.strerror}")
+
+
+def take_back_the_locale():
+    """Under the C locale Python sets LC_CTYPE for itself, and COMMAND would inherit it."""
+    # Only Linux tells what the variable was before that.
+    with contextlib.suppress(OSError):
+        with open(FIRST_ENVIRONMENT, "rb") as stream:
+            entries = stream.read().split(b"\0")
+        given = [entry.partition(b"=")[2] for entry in entries if entry.startswith(b"LC_CTYPE=")]
+        if given:
+            os.environb[b"LC_CTYPE"] = given[0]
+        else:
+            os.environb.pop(b"LC_CTYPE", None)
+
+
+def now():
+    return cards.utc_time(datetime.datetime.now(datetime.timezone.utc))
+
+
+def say_not_recorded(error):
+    say(f"this run is not recorded, and the command runs without that: {reason_of(error)}")
+
+
+def reason_of(error):
+    """Never a text of a session."""
+    return getattr(error, "strerror", None) or getattr(error, "problem", None) or type(error).__name__
+
+
+def say(text):
+    """Past Python's own streams: a closed terminal must change nothing, also not at the end of the program. And only
+    when the stream takes it at once: a full pipe that nobody reads must not hold COMMAND up."""
+    with contextlib.suppress(OSError):
+        if select.select([], [2], [], 0)[1]:
+            os.write(2, f"devenv-host-run: {text}\n".encode("utf-8", "replace"))
+
+
+if __name__ == "__main__":
+    # Not sys.exit: from here on nothing may change the exit code.
+    os._exit(main(sys.argv[1:]))

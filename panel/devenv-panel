@@ -14,7 +14,8 @@ import sys
 
 # No __pycache__ folders in a clone.
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+PROGRAM_FOLDER = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, PROGRAM_FOLDER)
 
 DEFAULT_PORT = 8377
 MAX_PORT = 65535
@@ -154,12 +155,21 @@ def make_private_folder(path):
         raise CannotStart(f"the state folder {path} is open to group or others (chmod 700 it)")
 
 
+def recorder_words():
+    """The start of the command that the owner copies, or None when this Python does not know its own path. All paths
+    are absolute: his terminal can have another PATH. -S and -I load nothing but the standard library."""
+    if not os.path.isabs(sys.executable or ""):
+        return None
+    return (sys.executable, "-I", "-B", "-S", os.path.join(PROGRAM_FOLDER, "devenv-host-run"))
+
+
 def listen(state, folder, workspace, options):
     from devenv_panel import safe_read, server, units
 
     try:
         units.check_registry(units.UNITS)
-        panel = state.Panel(folder, workspace, units=units.UNITS, lang=options.lang, host_run=options.host_run)
+        panel = state.Panel(folder, workspace, units=units.UNITS, lang=options.lang, host_run=options.host_run,
+                            recorder=recorder_words())
         made = server.PanelServer(panel, server.new_token(), options.port, registry=units.UNITS)
     except ValueError as error:
         raise CannotStart(f"the panel itself is not complete: {error}") from None

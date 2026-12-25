@@ -20,6 +20,9 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 OWNER_ASK = REPOSITORY / "panel" / "owner-ask"
 PANEL_ADDON = REPOSITORY / "panel" / "panel-addon"
 PANEL = REPOSITORY / "panel" / "devenv-panel"
+RECORDER = REPOSITORY / "panel" / "devenv-host-run"
+# As devenv-panel gives them to the panel.
+RECORDER_WORDS = (sys.executable, "-I", "-B", "-S", str(RECORDER))
 SLUG = "shop-1a2b3c4d"
 PROCESS_TIMEOUT_SECONDS = 30
 FIRST_START = datetime.datetime(2026, 12, 24, 12)
@@ -103,6 +106,10 @@ class FakeSession:
                              text=True, encoding="utf-8", check=True, timeout=PROCESS_TIMEOUT_SECONDS)
         return run.stdout.split("\n", 1)[0]
 
+    def close_card(self, card_id, reason="answered-in-chat"):
+        subprocess.run(self.owner_ask_command("close", card_id, "--reason", reason), stdout=subprocess.DEVNULL,
+                       check=True, timeout=PROCESS_TIMEOUT_SECONDS)
+
 
 CHOICE_CARD = {
     "kind": "choice", "title": "How to keep the old click prices",
@@ -132,6 +139,14 @@ HOST_RUN_CARD = {
     "question": "The tests need the containers on the host. Run the command in a host terminal.",
     "script": "docs/T-7-reports/logs/itests-reports.sh", "blocking": True,
     "why_now": "Without this run the task does not reach the review.", "ticket": "T-7", "wake": "waiter"}
+SEED_CARD = {
+    "kind": "host-run", "title": "Load the test data again",
+    "question": "The export of yesterday changed the test data. Run the command in a host terminal.",
+    "script": "docs/T-7-reports/logs/seed.sh", "blocking": False, "ticket": "T-7", "wake": "waiter"}
+CHECK_CARD = {
+    "kind": "host-run", "title": "Check that the containers answer",
+    "question": "The check needs the containers on the host. Run the command in a host terminal.",
+    "script": "docs/T-7-reports/logs/check.sh", "blocking": False, "ticket": "T-7", "wake": "waiter"}
 NOTE_CARD = {
     "kind": "note", "title": "The staging check is over",
     "question": "All three staging checks passed. Nothing to decide.", "blocking": False, "wake": "next-message"}
@@ -175,6 +190,14 @@ TICKETS = {
 > - **Next.** Read the log of the test run
 """,
     "T-1-old-notes": "# T-1\n\nNotes from before the status block.\n",
+}
+# What the owner starts on the host. The runner is a small stand-in for the one of a real workspace.
+HOST_RUN_TEMPLATE = "bash {workspace}/.agents/hostrun/run.sh {script}"
+HOST_FILES = {
+    ".agents/hostrun/run.sh": 'cd "$(dirname "$0")/../.." && exec bash "$1"\n',
+    HOST_RUN_CARD["script"]: "exit 0\n",
+    SEED_CARD["script"]: "exit 3\n",
+    CHECK_CARD["script"]: "exit 0\n",
 }
 ADDONS = {
     "selftest": """\
@@ -231,6 +254,9 @@ def write_workspace(workspace):
     addons.mkdir(parents=True)
     for addon_id, text in ADDONS.items():
         (addons / f"{addon_id}.conf").write_text(text, encoding="utf-8")
+    for name, text in HOST_FILES.items():
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text(text, encoding="utf-8")
 
 
 def owners_panel(state):
@@ -239,7 +265,8 @@ def owners_panel(state):
     sys.path.insert(0, str(REPOSITORY / "panel"))
     from devenv_panel.state import Panel
 
-    return Panel(str(state.folder), str(state.workspace), units=())
+    return Panel(str(state.folder), str(state.workspace), units=(), host_run=HOST_RUN_TEMPLATE,
+                 recorder=RECORDER_WORDS)
 
 
 def answer_first_option(panel, session, card_id):
@@ -248,6 +275,13 @@ def answer_first_option(panel, session, card_id):
 
     digest = card_digest((session.cards / f"{card_id}.json").read_bytes())
     panel.answer({"start": session.start, "card": card_id, "card_sha256": digest, "choice": 1})
+
+
+def run_on_host(panel, session, card_id):
+    """Pastes the command of the card into a shell, as the owner does. The recorder in it makes the record."""
+    entry = next(entry for entry in panel.read_state()["cards"]
+                 if (entry["start"], entry["id"]) == (session.start, card_id))
+    subprocess.run(["bash", "-c", entry["host_command"]], stdin=subprocess.DEVNULL, timeout=PROCESS_TIMEOUT_SECONDS)
 
 
 def turn_off(panel, path):
@@ -293,15 +327,19 @@ def build(root):
     agy.disconnect()
     answered = codex.submit(**{**CONFIRM_CARD, "title": "Keep the old export format"})
     answer_first_option(panel, codex, answered)
+    # The first host-run card has no run, this one ended with 3, and the next one ended with 0 and is closed.
+    run_on_host(panel, codex, codex.submit(**SEED_CARD))
+    checked = codex.submit(**CHECK_CARD)
+    run_on_host(panel, codex, checked)
+    codex.close_card(checked)
     # A session without a card: the Activity tab cannot tell what it does.
     state.start_session("claude", number=2, role="write the docs")
     return state
 
 
 def panel_command(state):
-    template = "bash {workspace}/.agents/hostrun/run.sh {script}"
     return ["python3", "-I", str(PANEL), "--workspace", str(state.workspace), "--state", str(state.state),
-            "--slug", SLUG, "--host-run", template]
+            "--slug", SLUG, "--host-run", HOST_RUN_TEMPLATE]
 
 
 def main(arguments):

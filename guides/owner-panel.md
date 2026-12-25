@@ -56,8 +56,10 @@ you can take it back. A `stop` card has no such button. The session is not told.
 | `host-run` | Run a script on the host. No answer is sent |
 | `stop` | Answer in the terminal of the session. No answer is sent |
 
-For a `host-run` card the page shows a command to copy, or only the path of the script. The command
-comes from `DEVENV_PANEL_HOST_RUN`, see [Settings of the panel](#settings-of-the-panel).
+For a `host-run` card the page shows a command to copy, or only the path of the script. Your command
+comes from `DEVENV_PANEL_HOST_RUN`, see [Settings of the panel](#settings-of-the-panel). The panel
+puts a recorder in front of it, see
+[The command on a host-run card](#the-command-on-a-host-run-card).
 
 A card can be in one of these states:
 
@@ -84,6 +86,40 @@ The page also tells you about a waiting card from another browser tab:
 The buttons **English** and **Русский** at the top change the language at once. The browser keeps
 that choice for this address, over `--lang`. The theme buttons choose system, light or dark.
 
+### The command on a host-run card
+
+The *recorder* is `devenv-host-run`, a small program of devenv. It records when your command starts
+and when it ends. The text that you copy is one long line. Here it is broken only to be read:
+
+```text
+/usr/bin/python3 -I -B -S /home/me/devenv/panel/devenv-host-run
+  /home/me/.local/state/devenv-panel/shop-1a2b3c4d/sessions/<session folder>/runs/<card id>
+  <SHA-256 of the card>
+  -- bash -c 'cd /home/me/shop && bash docs/T-12/logs/check.sh'
+```
+
+It is long on purpose: you see all of it before you run it. The part before `--` records the run.
+The part after it is your command, which differs from the command alone in these points:
+
+- It runs in `bash -c`, so aliases and functions of your shell are not there, unless a function is
+  exported.
+- A `cd` in `DEVENV_PANEL_HOST_RUN` does not move your terminal.
+- The history of your shell holds the long line.
+
+The recorder passes your terminal on to the command and ends with its exit code. Ctrl-C in the
+terminal reaches your command, and the recorder stays to write the end. When a signal ended your
+command, the recorder then ends by the same signal.
+
+- A second run of the same card while the first one runs is refused with exit code 125, and nothing
+  starts. This helps against a double paste. It is not a guarantee.
+- When the recorder cannot write its record, it says so and runs your command all the same. The
+  **Activity** tab then still shows the last run that was recorded.
+- It runs nothing and ends with exit code 125 when its arguments are wrong or the session folder
+  is not as the panel made it.
+- The page shows your command without the recorder, and says that the run is not recorded, when the
+  line would hold a control character, such as a line break, or when the panel does not know the
+  path of its own Python.
+
 ## The Activity tab
 
 The tab shows for each session its open cards, which of them you answered, and its last closed
@@ -96,13 +132,14 @@ cards. It shows what the sessions sent, not what they do. The sessions stand in 
 | Connection lost | Sessions that the panel does not see running |
 
 A connected session is never called working: the panel cannot tell whether it works. A `host-run`
-card means that a session asked for the run. The panel cannot tell whether the script was started
-or has ended.
+card means that a session asked for the run. What the panel knows of the run itself is under
+[Runs on the host](#runs-on-the-host).
 
 What the tab shows and counts has limits:
 
 - For a card with your answer it shows the title, the `ticket` and the time, not the answer.
-- For a session without a connection it shows only the titles of its cards.
+- For a session without a connection it shows only the titles of its cards, and the line of a run
+  under a `host-run` card.
 - A list shows at most five cards and says how many more there are.
 - For a connected session with open cards it shows the last three closing notes that the panel
   has, and for one without open cards the last note. There is no total.
@@ -110,6 +147,49 @@ What the tab shows and counts has limits:
   The tab says how many of them an answer of the panel left out because it was too large.
 - Notices have limits too, so a notice about a later session can be missing.
 - The tab warns when the panel reached its session limit or its answer was too large.
+
+### Runs on the host
+
+Under each open `host-run` card one line says what was recorded:
+
+| Line | Meaning |
+| --- | --- |
+| No start is recorded | There is no record: the command of the card was not run, or its record could not be written |
+| start recorded at ..., no end yet | The recorder still waits for the command |
+| start recorded at ..., the end was not recorded | The recorder is gone and wrote no end, for example after `kill` or a power cut. The command can still run |
+| start recorded at ..., end recorded at ... with exit code N | The run is over. The codes are explained below |
+| The record of the run cannot be read | The panel refused the file, and shows a notice about it |
+| The panel did not look for a record of this run | There are too many cards for one read: it looks for the records of at most 200 cards |
+| No start is recorded. The card shows no command | No command template is set, so the card shows only the path of the script |
+| No start is recorded. The command of this card has no recorder | The card shows your command without the recorder |
+
+The line starts with `run 2` or a higher number after the first recorded run of a card. A run
+without a recorded start is not counted. Only the last run is kept. When the session changed the
+card after you copied the command, the tab says that the command of the run was copied from
+another version of the card.
+
+A closed card has such a line when there is a record for its card id: **last recorded run of this
+card id**, with the title and the script when the record holds them. The card is gone, so the panel
+cannot tell for which version of it the run was. The tab shows only the closed cards named above.
+
+The exit code is that of the whole command of the template. Some codes have a meaning of their own:
+
+| Code | Meaning |
+| --- | --- |
+| 125 | Can be the refusal of the runner of your workspace, or of the recorder |
+| 126 or 127 | Also when the command could not be started |
+| 128 plus a number | The signal with that number ended the command, for example 130 after Ctrl-C. A command can also return such a code by itself |
+| 130 | Also after a Ctrl-C before the command began |
+
+What a line does not tell you:
+
+- The exit code does not prove what the script did: a script can end with 0 after a failure. So
+  code 0 has no mark of success, and another code is marked.
+- A run with another command is not seen.
+- The script runs with your rights and could change the record.
+
+A panel that still runs from before an update of devenv records nothing. The tab then says that the
+panel cannot tell whether the script was started or has ended. Stop the panel and start it again.
 
 ## The Conveyor tab
 
@@ -316,6 +396,7 @@ for the shell itself. The value takes no command substitution (`$(...)` or backq
       requests/done/             notes about closed cards
       requests/status/           reports of the tools
       answers/                   your answers
+      runs/                      records of the host runs, written by the recorder
 ```
 
 A session gets three of these folders under `/run/devenv/panel`: its own `requests` to write, its
@@ -340,7 +421,7 @@ When the launcher cannot set this up, it prints why, and the session starts with
 - The state folder must be yours and closed to others (mode 0700). It must not lie inside the
   project directory of a session, or contain it. Otherwise the session starts without the panel.
   That alone does not protect the files, see below.
-- The panel runs no program.
+- The panel runs no program. You start the recorder yourself with the command that you copy.
 
 ## What the panel does not protect
 
@@ -352,7 +433,8 @@ When the launcher cannot set this up, it prints why, and the session starts with
   enforces it.
 - Another process of your user on the host can read and change the state folder.
 - You run a host script with your own rights. The session wrote it and can still change it after
-  the card, because the SHA-256 covers the card only. Read it before you run it.
+  the card, because the SHA-256 covers the card only. Read it before you run it. The script could
+  also change the record of its run.
 - `owner-ask` does not know whether `devenv panel` is running. A card sent without it waits until
   you start the panel.
 - A session that never calls `owner-ask` asks in its terminal as before.

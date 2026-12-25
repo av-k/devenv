@@ -29,7 +29,7 @@
               'A choice, with 2 to {maxOptions} options: choose one, or type your own text, or do both.',
               'A confirmation: the same, with two options.',
               'A free text: type the answer.',
-              'A script to run on the host: copy the command and run it in a terminal of the host. If there is no command, the card shows the path of the script. The panel does not tell the session that you ran it: if the session does not see the result by itself, tell it in its terminal.',
+              'A script to run on the host: copy the command and run it in a terminal of the host. If there is no command, the card shows the path of the script. A line under the command says whether the part before `--` records the start and the end of your run for the tab Activity. The panel does not tell the session that you ran it: if the session does not see the result by itself, tell it in its terminal.',
               'A note: read it and press “{seen}”.',
               'A stop: there is nothing to answer here. Go to the terminal of the session.'
             ],
@@ -72,7 +72,22 @@
           title: 'Activity',
           parts: [
             'The tab Activity shows for each session its open cards, the answers that you sent for them and its last closed cards. It does not show what a session does. A connected session stands under “Activity unknown” when the panel knows of no open card of it: the panel cannot tell whether it works.',
-            'A card with a script for the host means that the session asked for the run. The panel cannot tell whether the script was started or has ended.',
+            'A card with a script for the host means that the session asked for the run. The tab Questions says under the command of the card whether its part before `--` records the run. This part is the recorder of the panel: it records when your command starts and when it ends, with its exit code. The part after `--` is your own command. The panel starts nothing: you run the command.',
+            'Under such a card the tab says what was recorded:',
+            [
+              '“No start is recorded”: there is no record. The command of the card was not run, or its record could not be written. The same line says when the card shows no command, because no command template is set, or when the command of the card has no recorder.',
+              '“start recorded at …, no end yet”: the recorder still waits for the command.',
+              '“start recorded at …, the end was not recorded”: the recorder is gone and wrote no end. The command can still run.',
+              '“end recorded at … with exit code …”: the run is over. The codes are explained below. A code other than 0 is marked. Code 0 has no mark: it is no proof of success.',
+              '“run 2”: the number of this recorded run of the card. A run without a recorded start is not counted. Only the last run is kept.',
+              '“The command of this run was copied from another version of the card”: the session changed the card after you copied the command.',
+              '“The record of the run cannot be read” and “The panel did not look for a record of this run”: the panel cannot tell anything about this run.'
+            ],
+            'The exit code is that of the command. Code 126 or 127 also comes when the command could not be started. A command that a signal ended has 128 plus the number of the signal, for example 130 after Ctrl-C. Code 130 also comes after a Ctrl-C before the command began. A command can also return such a code by itself.',
+            'When the recorder cannot write the start of a run, your command runs all the same, and the tab still shows the last run that was recorded.',
+            'A record does not prove what the script did: a script can end with 0 after a failure. A run with another command is not seen. A script runs with your rights, so it could change the record.',
+            'Exit code 125 in your terminal can come from the runner of your workspace or from the recorder. The recorder refuses a second run of a card while the first one runs: then nothing starts, and the record stays. This helps against a double paste, but it is not a guarantee.',
+            'Under a closed card the tab shows the last recorded run of its card id, with the title and the script when the record has them. The panel cannot tell for which version of the card that run was.',
             'For a card with your answer the tab shows the title and the time, not the answer.',
             'Of the closed cards it shows only the last closing notes that the panel has, at most three, with no total. The count of open cards is the count of the cards that the panel read.',
             'The tab warns when the panel reached its session limit or its answer was too large. Notices have limits too, so one about a later session can be missing.'
@@ -151,7 +166,7 @@
               '`DEVENV_PANEL=off`: starts a session without the panel.'
             ],
             'Sessions started before the panel was installed are not listed here. `devenv sessions` lists all running sessions.',
-            'Cards, answers and settings are files on the host. By default they are in `~/.local/state/devenv-panel`, or in `$XDG_STATE_HOME/devenv-panel` when that variable is set.'
+            'Cards, answers, settings and records of runs are files on the host. By default they are in `~/.local/state/devenv-panel`, or in `$XDG_STATE_HOME/devenv-panel` when that variable is set.'
           ]
         }
       ]
@@ -179,7 +194,7 @@
               'Выбор, от 2 до {maxOptions} вариантов: выберите один, напишите свой текст или сделайте и то и другое.',
               'Подтверждение: то же самое, но вариантов два.',
               'Свободный текст: напишите ответ.',
-              'Скрипт для хоста: скопируйте команду и выполните её в терминале хоста. Если команды нет, на карточке стоит путь к скрипту. Пульт не сообщает сессии, что вы его запустили: если она сама не увидит результат, скажите ей об этом в её терминале.',
+              'Скрипт для хоста: скопируйте команду и выполните её в терминале хоста. Если команды нет, на карточке стоит путь к скрипту. Строка под командой говорит, записывает ли часть до `--` начало и конец запуска для вкладки «Активность». Пульт не сообщает сессии, что вы его запустили: если она сама не увидит результат, скажите ей об этом в её терминале.',
               'Заметка: прочитайте и нажмите «{seen}».',
               'Остановка: здесь отвечать не на что. Перейдите в терминал сессии.'
             ],
@@ -222,7 +237,22 @@
           title: 'Активность',
           parts: [
             'Вкладка «Активность» показывает по каждой сессии её открытые карточки, ваши отправленные ответы по ним и последние закрытые карточки. Что сессия делает, там не видно. Сессия на связи стоит в группе «Активность неизвестна», когда пульт не знает о её открытых карточках: работает ли она, он сказать не может.',
-            'Карточка со скриптом для хоста значит, что сессия попросила его запустить. Запущен ли скрипт и завершился ли он, пульт не знает.',
+            'Карточка со скриптом для хоста значит, что сессия попросила его запустить. На вкладке «Вопросы» под командой карточки сказано, записывает ли запуск её часть до `--`. Эта часть — программа записи из пульта: она записывает, когда ваша команда началась и когда закончилась, с кодом выхода. Часть после `--` — ваша собственная команда. Пульт сам ничего не запускает: команду запускаете вы.',
+            'Под такой карточкой вкладка пишет, что записано:',
+            [
+              '«Начало запуска не записано»: записи нет. Команду с карточки не запускали, или запись не удалось сделать. Та же строка говорит, когда на карточке нет команды, потому что шаблон команды не задан, или когда в команде карточки нет программы записи.',
+              '«начало записано в …, конца ещё нет»: программа записи всё ещё ждёт команду.',
+              '«начало записано в …, конец не записан»: программы записи больше нет, а конец она не записала. Команда может ещё выполняться.',
+              '«конец записан в … с кодом выхода …»: запуск закончен. Что значат коды, сказано ниже. Код, отличный от 0, выделен. Код 0 не выделен: он не доказывает успех.',
+              '«запуск 2»: номер этого записанного запуска карточки. Запуск без записанного начала не считается. Хранится только последний запуск.',
+              '«Команда этого запуска была скопирована с другой версии карточки»: сессия изменила карточку после того, как вы скопировали команду.',
+              '«Запись о запуске не читается» и «Пульт не искал запись об этом запуске»: об этом запуске пульт ничего сказать не может.'
+            ],
+            'Код выхода — это код команды. Код 126 или 127 бывает и тогда, когда команду не удалось запустить. Если команду завершил сигнал, код равен 128 плюс номер сигнала, например 130 после Ctrl-C. Код 130 бывает и после Ctrl-C до начала команды. Команда может и сама вернуть такой код.',
+            'Если программа записи не может записать начало запуска, ваша команда всё равно выполняется, а вкладка по-прежнему показывает последний записанный запуск.',
+            'Запись не доказывает, что сделал скрипт: он может завершиться с 0 и после сбоя. Запуск другой командой не виден. Скрипт работает с вашими правами, поэтому может изменить запись.',
+            'Код выхода 125 в терминале может прийти от программы запуска вашей рабочей папки или от программы записи. Программа записи отказывает во втором запуске той же карточки, пока идёт первый: тогда ничего не запускается, а запись остаётся. Это помогает от двойной вставки, но ничего не гарантирует.',
+            'Под закрытой карточкой вкладка показывает последний записанный запуск с её id, с названием и скриптом, если они есть в записи. Для какой версии карточки был этот запуск, пульт сказать не может.',
             'По карточке с вашим ответом вкладка показывает заголовок и время, но не сам ответ.',
             'Из закрытых карточек видны только последние записи о закрытии, которые есть у пульта, не больше трёх, без общего числа. Число открытых карточек — это число карточек, которые пульт прочитал.',
             'Вкладка предупреждает, когда пульт достиг предела числа сессий или его ответ оказался слишком большим. У замечаний тоже есть пределы, поэтому замечания о поздней сессии может не быть.'
@@ -301,7 +331,7 @@
               '`DEVENV_PANEL=off`: запускает сессию без пульта.'
             ],
             'Сессии, запущенные до установки пульта, здесь не видны. Все работающие сессии показывает `devenv sessions`.',
-            'Карточки, ответы и настройки — это файлы на хосте. По умолчанию они лежат в `~/.local/state/devenv-panel`, а если задана эта переменная, то в `$XDG_STATE_HOME/devenv-panel`.'
+            'Карточки, ответы, настройки и записи о запусках — это файлы на хосте. По умолчанию они лежат в `~/.local/state/devenv-panel`, а если задана эта переменная, то в `$XDG_STATE_HOME/devenv-panel`.'
           ]
         }
       ]

@@ -12,7 +12,19 @@
       groupUnknown: 'Activity unknown',
       unknownWhat: 'Connected, and the panel knows of no open card. It cannot tell whether the session works.',
       hostRuns: 'Asked host runs',
-      hostRunWhat: 'Asked only. The panel cannot tell whether the script was started or has ended.',
+      hostRunWhat: 'The panel knows only of a run that was started with the command of the card. The exit code is that of the command. It does not prove what the script did.',
+      hostRunOld: 'Asked only. The panel cannot tell whether the script was started or has ended.',
+      runNone: 'No start is recorded. A run with another command is not seen here.',
+      runNoCommand: 'No start is recorded. The card shows no command: no command template is set.',
+      runPlain: 'No start is recorded. The command of this card has no recorder.',
+      runStarted: 'start recorded at {time}, no end yet',
+      runNoEnd: 'start recorded at {time}, the end was not recorded. The panel cannot tell whether the command still runs.',
+      runEnded: 'start recorded at {started}, end recorded at {ended} with exit code {code}',
+      runUnusable: 'The record of the run cannot be read.',
+      runNotRead: 'The panel did not look for a record of this run: there are too many cards for one read.',
+      runNumber: 'run {n}',
+      runOtherCard: 'The command of this run was copied from another version of the card.',
+      runLast: 'last recorded run of this card id',
       askedAt: 'asked at {time}',
       notTakenYet: 'Answer sent, card still open',
       lastClosed: 'Last closed cards',
@@ -35,7 +47,19 @@
       groupUnknown: 'Активность неизвестна',
       unknownWhat: 'Связь есть, об открытых карточках пульт не знает. Работает ли сессия, он сказать не может.',
       hostRuns: 'Просят запустить на хосте',
-      hostRunWhat: 'Это только просьба. Запущен ли скрипт и завершился ли он, пульт не знает.',
+      hostRunWhat: 'Пульт знает только о запуске командой с карточки. Код выхода — это код команды. Он не доказывает, что сделал скрипт.',
+      hostRunOld: 'Это только просьба. Запущен ли скрипт и завершился ли он, пульт не знает.',
+      runNone: 'Начало запуска не записано. Запуск другой командой здесь не виден.',
+      runNoCommand: 'Начало запуска не записано. Команды на карточке нет: шаблон команды не задан.',
+      runPlain: 'Начало запуска не записано. В команде этой карточки нет программы записи.',
+      runStarted: 'начало записано в {time}, конца ещё нет',
+      runNoEnd: 'начало записано в {time}, конец не записан. Выполняется ли команда ещё, пульт не знает.',
+      runEnded: 'начало записано в {started}, конец записан в {ended} с кодом выхода {code}',
+      runUnusable: 'Запись о запуске не читается.',
+      runNotRead: 'Пульт не искал запись об этом запуске: карточек слишком много для одного чтения.',
+      runNumber: 'запуск {n}',
+      runOtherCard: 'Команда этого запуска была скопирована с другой версии карточки.',
+      runLast: 'последний записанный запуск с этим id карточки',
       askedAt: 'запрошено в {time}',
       notTakenYet: 'Ответ отправлен, карточка ещё открыта',
       lastClosed: 'Последние закрытые карточки',
@@ -112,20 +136,22 @@
     const cards = cardsOf(state, session);
     // Put-off cards go last. The sort keeps the order of the others.
     const asked = cards.filter((entry) => entry.state !== 'sent').sort((a, b) => Number(a.later) - Number(b.later));
-    const texts = (entry) => cardTexts(entry, state.now);
+    const hostRuns = asked.filter((entry) => entry.card.kind === HOST_RUN);
+    const hasNoRecords = hostRuns.every((entry) => entry.run === undefined);
+    const texts = (entry) => cardTexts(state, entry);
     const lists = [
       cardList(t('groupWaiting'), asked.filter((entry) => entry.card.kind !== HOST_RUN).map(texts)),
-      cardList(t('hostRuns'), asked.filter((entry) => entry.card.kind === HOST_RUN).map(texts), t('hostRunWhat')),
+      cardList(t('hostRuns'), hostRuns.map(texts), t(hasNoRecords ? 'hostRunOld' : 'hostRunWhat')),
       cardList(t('notTakenYet'), cards.filter((entry) => entry.state === 'sent').map(texts)),
       closedList(state, session)
     ];
     return { ...blockTexts(state, session, cards), lists: lists.filter(Boolean) };
   }
 
-  // A lost session takes no answer and shows none: only the titles of its cards.
+  // A lost session takes no answer and shows none: only the titles of its cards, and what was recorded of a run.
   function lostTexts(state, session) {
     const cards = cardsOf(state, session);
-    const titles = cardList('', cards.map((entry) => ({ title: entry.card.title })));
+    const titles = cardList('', cards.map((entry) => ({ title: entry.card.title, run: runTexts(state, entry) })));
     return { ...blockTexts(state, session, cards), isLost: true, lists: [titles].filter(Boolean) };
   }
 
@@ -170,22 +196,51 @@
     return { title, note, lines: lines.slice(0, MOST_CARD_LINES), more: rest > 0 ? t('more', { n: rest }) : '' };
   }
 
-  function cardTexts(entry, now) {
-    const { card, state } = entry;
+  function cardTexts(state, entry) {
+    const { card, state: cardState } = entry;
     // A sent card waits for its session and not for the owner.
-    const isSent = state === 'sent';
+    const isSent = cardState === 'sent';
     const isHostRun = card.kind === HOST_RUN;
     return {
       title: card.title,
       ticket: card.ticket,
       urgency: isSent ? '' : t(card.blocking ? 'blocking' : 'canWait'),
       isBlocking: card.blocking,
-      time: timeText(entry, now),
+      time: timeText(entry, state.now),
       asked: isHostRun ? t('askedAt', { time: clockTime(card.created) }) : '',
       later: !isSent && entry.later ? t('markLater') : '',
       script: isHostRun ? card.script : '',
+      run: runTexts(state, entry),
       warning: warningOf(entry)
     };
+  }
+
+  // Null for a card of another kind, and from an older panel: it records no run and gives no `run`.
+  function runTexts(state, entry) {
+    if (entry.card.kind !== HOST_RUN || entry.run === undefined) return null;
+    if (entry.run === null) return { text: noRunText(state, entry), tone: '' };
+    const other = entry.run.same_card === false ? t('runOtherCard') : '';
+    return { ...recordTexts(entry.run), other };
+  }
+
+  function noRunText({ host_run_configured: isConfigured }, { host_command_recorded: isRecorded }) {
+    if (!isConfigured) return t('runNoCommand');
+    return t(isRecorded ? 'runNone' : 'runPlain');
+  }
+
+  // No tone says that all is well: the exit code is only what the command returned.
+  function recordTexts(record) {
+    const { state, run: number, exit } = record;
+    const isBad = state === 'ended' ? exit !== 0 : state !== 'started' && state !== 'not-read';
+    const text = [number > 1 ? t('runNumber', { n: number }) : '', recordStatus(record)].filter(Boolean).join(' · ');
+    return { text, tone: isBad ? 'warn' : '' };
+  }
+
+  function recordStatus({ state, started, ended, exit }) {
+    if (state === 'started') return t('runStarted', { time: clockTime(started) });
+    if (state === 'no-end') return t('runNoEnd', { time: clockTime(started) });
+    if (state === 'ended') return t('runEnded', { started: clockTime(started), ended: clockTime(ended), code: exit });
+    return t(state === 'not-read' ? 'runNotRead' : 'runUnusable');
   }
 
   // A card that is dated after the state has no wait to show: the session wrote the date.
@@ -205,8 +260,15 @@
     return lines.length ? { title: t('lastClosed'), lines, isClosed: true } : null;
   }
 
-  function closedTexts({ closed, reason, id }) {
-    return { time: clockTime(closed), reason: lookUp(panel.table('closing'), reason), id };
+  function closedTexts({ closed, reason, id, run }) {
+    const texts = { time: clockTime(closed), reason: lookUp(panel.table('closing'), reason), id };
+    return { ...texts, run: run ? closedRunTexts(run) : null };
+  }
+
+  // The card is gone, so the panel cannot tell for which version of it the run was.
+  function closedRunTexts(record) {
+    const { text, tone } = recordTexts(record);
+    return { title: record.title, script: record.script, text: `${t('runLast')} · ${text}`, tone };
   }
 
   function fileTexts({ notices }, { start }) {
@@ -277,18 +339,27 @@
   }
 
   // A put-off card is muted as a whole, so its marks have no colour of their own.
-  function cardNode({ title, ticket, urgency, isBlocking, time, asked, later, script, warning }) {
+  function cardNode({ title, ticket, urgency, isBlocking, time, asked, later, script, run, warning }) {
     const mark = urgency ? el('span', isBlocking && !later ? 'mark-blocking' : '', urgency) : null;
     const facts = joined([ticket, mark, time, asked, later]);
     return el('li', later ? 'note' : '',
       el('strong', '', title),
       facts.length ? el('div', 'note', ...facts) : null,
       script ? el('div', '', el('code', '', script)) : null,
+      run ? runNode(run, later) : null,
       warning ? el('div', later ? '' : 'bad', warning) : null);
   }
 
+  // A closed card has a title and a script here when its record holds them.
+  function runNode({ title, script, text, tone, other }, isPutOff) {
+    return el('div', 'run',
+      title ? el('div', '', ...joined([title, el('code', '', script)])) : null,
+      el('div', isPutOff ? '' : tone, text),
+      other ? el('div', '', other) : null);
+  }
+
   function closedNode(line) {
-    return el('li', '', ...closedParts(line));
+    return el('li', '', ...closedParts(line), line.run ? runNode(line.run) : null);
   }
 
   function closedParts({ time, reason, id }) {
@@ -299,6 +370,7 @@
     const last = closed ? el('span', 'note', `${t('lastClosed')}: `, ...closedParts(closed)) : null;
     return el('div', 'quiet',
       el('div', '', ...joined([el('strong', '', who), el('span', 'note', since), last])),
+      closed?.run ? el('div', 'note', runNode(closed.run)) : null,
       files ? filesNode(files) : null);
   }
 

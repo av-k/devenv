@@ -16,6 +16,7 @@ Report a security problem privately, see [SECURITY.md](SECURITY.md).
 | `session-start` | Runs the start program of a project |
 | `githooks/dispatch` | The shared git hooks |
 | `panel/` | The owner panel: the server, the page, `owner-ask` and `panel-addon` |
+| `panel/devenv-host-run` | The recorder of host runs, which the owner starts with the command of a card |
 | `addons/` | The add-ons, one folder each |
 | `allowlist.txt`, `.env.example` | The default allowlist and the settings |
 | `AGENTS.md.example` | A starting point for the agent rules of a project |
@@ -50,6 +51,7 @@ python3 tests/test_devenv_sessions.py
 | `test_githooks.py` | The shared git hooks |
 | `test_gh_addon.py` | The gh wrapper, the push and the hook |
 | `test_owner_ask.py`, `test_panel_*.py` | The owner panel |
+| `test_panel_host_run.py` | The recorder of host runs |
 | `test_docs.py` | Links, headings, options and pointers in the docs |
 
 `tests/test_panel_page_behaviour.py` runs the scripts of the page in `node` on `PATH`, with no

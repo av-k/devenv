@@ -5,11 +5,13 @@ folders are those that the launcher makes; the cards are written by hand, becaus
 import contextlib
 import dataclasses
 import datetime
+import fcntl
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import stat
@@ -22,7 +24,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import board, cards, output, safe_read, state  # noqa: E402
+from devenv_panel import board, cards, host_runs, output, safe_read, state  # noqa: E402
 from devenv_panel.units import MOST_UNITS_BYTES, UNITS, Unit  # noqa: E402
 from panel_demo_state import FakeState  # noqa: E402
 
@@ -379,6 +381,269 @@ class RecentTest(StateTestCase):
     def test_should_refuse_a_note_for_another_card(self):
         self.put_note(1, card=card_id(2))
         self.assert_one_notice(f"done/{card_id(1)}.json", "invalid")
+
+
+RECORDER = ("/usr/bin/python3", "-I", "-B", "-S", "/opt/my devenv/panel/devenv-host-run")
+
+
+class RecordedCommandTest(StateTestCase):
+    """The recorder in front of the host command."""
+
+    def command_of(self, name="card-host-run", **settings):
+        """(the command, whether it records the run)."""
+        settings = {"host_run": "cd {workspace} && bash {script}", "recorder": RECORDER, **settings}
+        self.panel = self.new_panel(**settings)
+        self.put_card(name)
+        entry = self.read()["cards"][0]
+        return entry["host_command"], entry["host_command_recorded"]
+
+    def test_should_put_the_recorder_in_front_of_the_plain_command(self):
+        plain, _ = self.command_of(recorder=None)
+        command, is_recorded = self.command_of()
+        digest = cards.card_digest((self.session.cards / f"{card_id(1)}.json").read_bytes())
+        self.assertEqual((shlex.split(command), is_recorded), (
+            [*RECORDER, f"{self.session.folder}/runs/{card_id(1)}", digest, "--", "bash", "-c", plain], True))
+
+    def test_should_quote_the_plain_command_as_one_word_of_the_line(self):
+        self.state.workspace = self.state.root / "it's a $(shop)!"
+        command, _ = self.command_of()
+        self.assertEqual(shlex.split(shlex.split(command)[-1]),
+                         ["cd", str(self.state.workspace), "&&", "bash", example("card-host-run")["script"]])
+
+    def test_should_say_that_the_plain_command_records_nothing(self):
+        command, is_recorded = self.command_of(recorder=None)
+        self.assertEqual((command.split()[0], is_recorded), ("cd", False))
+
+    def test_should_say_that_no_command_records_nothing(self):
+        for settings in ({"host_run": None}, {"name": "card-stop"}):
+            with self.subTest(settings=settings):
+                self.assertEqual(self.command_of(**settings), (None, False))
+
+    def test_should_give_the_plain_command_when_a_word_holds_what_cannot_be_seen(self):
+        for hidden in ("\n", "\t", "\x1b", "\x7f", "\u202e", "\u2028"):
+            with self.subTest(hidden=hidden):
+                for settings in ({"host_run": f"bash {{script}}{hidden}"}, {"recorder": (f"/a{hidden}b",)}):
+                    command, is_recorded = self.command_of(**settings)
+                    self.assertFalse(is_recorded)
+                    self.assertNotIn(card_id(1), command)
+
+
+class RunTest(StateTestCase):
+    """The recorded run of a host command, as the page gets it."""
+
+    def setUp(self):
+        super().setUp()
+        self.card = self.put_card("card-host-run")
+        self.runs = self.runs_of(self.session)
+        self.path = self.runs / f"{self.card}.json"
+
+    def runs_of(self, session):
+        folder = session.folder / "runs"
+        folder.mkdir(mode=0o700)
+        return folder
+
+    def record(self, card=None, **changes):
+        """A record for the card file as it is now, with an end and the texts of the card."""
+        card = card or self.card
+        path = self.session.cards / f"{card}.json"
+        digest = cards.card_digest(path.read_bytes()) if path.exists() else "0" * 64
+        record = {"format": 1, "card": card, "card_sha256": digest, "run": 2, "run_id": "0123456789abcdef",
+                  "started": "2026-12-24T12:20:00Z", "ended": "2026-12-24T12:24:09Z", "exit": 3,
+                  "title": "Run the tests", "script": "docs/a/run.sh", **changes}
+        return {key: value for key, value in record.items() if value is not None}
+
+    def put_record(self, card=None, runs=None, **changes):
+        record = self.record(card, **changes)
+        ((runs or self.runs) / f"{record['card']}.json").write_text(json.dumps(record))
+
+    def close_card(self, number=1, session=None, **changes):
+        session = session or self.session
+        note = {**example("closing-taken"), "card": card_id(number), **changes}
+        (session.done / f"{card_id(number)}.json").write_text(json.dumps(note))
+        with contextlib.suppress(FileNotFoundError):
+            (session.cards / f"{card_id(number)}.json").unlink()
+
+    def shown(self):
+        return self.read()["cards"][0]["run"]
+
+    def test_should_give_null_without_a_record(self):
+        self.assertIsNone(self.shown())
+        self.runs.rmdir()
+        self.assertIsNone(self.shown())
+        self.assertEqual(self.read()["notices"], [])
+
+    def test_should_give_the_end_and_the_exit_code(self):
+        self.put_record()
+        self.assertEqual(self.shown(), {"state": "ended", "run": 2, "started": "2026-12-24T12:20:00Z",
+                                        "ended": "2026-12-24T12:24:09Z", "exit": 3, "same_card": True})
+
+    def test_should_give_a_run_without_an_end_as_no_end(self):
+        self.put_record(ended=None, exit=None)
+        self.assertEqual(self.shown(),
+                         {"state": "no-end", "run": 2, "started": "2026-12-24T12:20:00Z", "same_card": True})
+
+    def test_should_give_a_run_whose_recorder_waits_as_started(self):
+        self.put_record(ended=None, exit=None)
+        with open(self.runs / f"{self.card}.alive", "w") as alive:
+            fcntl.flock(alive, fcntl.LOCK_EX)
+            self.assertEqual(self.shown()["state"], "started")
+
+    def test_should_leave_the_lock_against_a_second_run_alone(self):
+        self.put_record(ended=None, exit=None)
+        with open(self.runs / f"{self.card}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.shown()["state"], "no-end")
+
+    def test_should_say_that_a_run_was_for_another_version_of_the_card(self):
+        self.put_record()
+        self.put_card("card-host-run", title="Another script")
+        self.assertIs(self.shown()["same_card"], False)
+
+    def test_should_tell_the_cards_of_two_sessions_with_one_id_apart(self):
+        other = self.state.start_session("codex")
+        self.put_card("card-host-run", session=other)
+        self.put_record(runs=self.runs_of(other), exit=9)
+        shown = {entry["start"]: entry["run"] for entry in self.read()["cards"]}
+        self.assertEqual((shown[self.session.start], shown[other.start]["exit"]), (None, 9))
+
+    def test_should_tell_two_cards_for_one_script_apart(self):
+        self.put_card("card-host-run", number=2)
+        self.put_record()
+        self.assertEqual([entry["run"] and entry["run"]["exit"] for entry in self.read()["cards"]], [3, None])
+
+    def test_should_take_no_result_from_the_workspace(self):
+        script = self.state.workspace / example("card-host-run")["script"]
+        script.parent.mkdir(parents=True)
+        script.with_suffix(".done").write_text(
+            "run_id=1\nexit=0\nstarted=2026-12-24T12:20:00Z\nended=2026-12-24T12:24:09Z\n")
+        self.assertIsNone(self.shown())
+
+    def test_should_give_no_run_for_another_kind_of_card(self):
+        self.put_card("card-stop")
+        self.put_record()
+        self.assertNotIn("run", self.read()["cards"][0])
+
+    def assert_unusable(self, problem):
+        read = self.read()
+        self.assertEqual(read["cards"][0]["run"], {"state": "unusable"})
+        self.assertEqual([(notice["start"], notice["file"], notice["problem"]) for notice in read["notices"]],
+                         [(self.session.start, f"runs/{self.card}.json", problem)])
+        self.assertNotIn(SECRET, json.dumps(read))
+
+    def test_should_refuse_a_record_that_is_no_plain_file(self):
+        outside = self.state.root / "outside"
+        outside.write_text(json.dumps(self.record()))
+        for make, problem in ((lambda: self.path.symlink_to(outside), "symbolic-link"),
+                              (lambda: os.mkfifo(self.path), "not-a-regular-file"),
+                              (lambda: os.link(outside, self.path), "more-than-one-link")):
+            with self.subTest(problem=problem):
+                make()
+                self.assert_unusable(problem)
+                self.path.unlink()
+
+    def test_should_refuse_a_valid_record_over_four_kib(self):
+        text = json.dumps(self.record())
+        self.path.write_text(text + " " * (4096 - len(text)))
+        self.assertEqual(self.shown()["state"], "ended")
+        self.path.write_text(text + " " * (4097 - len(text)))
+        self.assert_unusable("too-large")
+
+    def test_should_refuse_a_record_that_says_nothing_usable(self):
+        other = json.dumps(self.record(card=card_id(7)))
+        for text, problem in ((SECRET, "bad-json"), ("[]", "bad-json"), (json.dumps(self.record())[:-9], "bad-json"),
+                              (json.dumps(self.record(more=SECRET)), "invalid"), (other, "invalid"),
+                              (json.dumps(self.record(exit=None)), "invalid"),
+                              (json.dumps(self.record(exit=True)), "invalid"),
+                              (json.dumps(self.record(format=2)), "invalid")):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                self.assert_unusable(problem)
+
+    def test_should_refuse_records_in_a_folder_that_is_a_link(self):
+        self.put_record()
+        self.runs.rename(self.state.root / "outside")
+        self.runs.symlink_to(self.state.root / "outside")
+        self.assert_unusable("symbolic-link")
+
+    def test_should_give_the_run_of_a_closed_card_with_its_title_and_script(self):
+        self.put_record()
+        self.close_card()
+        self.assertEqual(self.read()["recent"][0]["run"],
+                         {"state": "ended", "run": 2, "started": "2026-12-24T12:20:00Z",
+                          "ended": "2026-12-24T12:24:09Z", "exit": 3, "title": "Run the tests",
+                          "script": "docs/a/run.sh"})
+
+    def test_should_give_a_closed_card_without_the_texts_that_its_record_does_not_have(self):
+        self.put_record(title=None, script=None)
+        self.close_card()
+        self.assertEqual(sorted(self.read()["recent"][0]["run"]), ["ended", "exit", "run", "started", "state"])
+
+    def test_should_give_a_closed_card_without_a_record_no_run(self):
+        self.close_card()
+        self.assertNotIn("run", self.read()["recent"][0])
+
+    def test_should_say_that_the_record_of_a_closed_card_cannot_be_used(self):
+        self.path.write_text(SECRET)
+        self.close_card()
+        read = self.read()
+        self.assertEqual((read["recent"][0]["run"], read["notices"][0]["file"]),
+                         ({"state": "unusable"}, f"runs/{self.card}.json"))
+
+    def test_should_give_the_run_of_a_card_of_a_lost_session(self):
+        self.put_record()
+        self.session.disconnect()
+        self.assertEqual(self.shown()["exit"], 3)
+
+    def test_should_read_at_most_so_many_records_and_say_so_once(self):
+        for number in range(1, 5):
+            self.put_card("card-host-run", number)
+            self.put_record(card_id(number))
+        self.close_card(1)
+        with mock.patch.object(state, "MAX_RUNS_READ", 2):
+            read = self.read()
+        self.assertEqual([entry["run"]["state"] for entry in read["recent"]], ["ended"])
+        self.assertEqual([entry["run"] for entry in read["cards"]][1:], [{"state": "not-read"}] * 2)
+        self.assertEqual(read["cards"][0]["run"]["state"], "ended")
+        self.assertEqual(read["notices"], [output.notice("session", "", "runs", "too-many")])
+
+    def test_should_say_nothing_when_all_records_were_just_read(self):
+        self.put_record()
+        with mock.patch.object(state, "MAX_RUNS_READ", 1):
+            self.assertEqual((self.shown()["state"], self.read()["notices"]), ("ended", []))
+
+    def test_should_leave_records_to_the_open_cards_after_all_recent_ones(self):
+        self.assertGreaterEqual(state.MAX_RUNS_READ - state.MAX_RECENT, 150)
+
+    def test_should_read_no_record_of_a_session_that_is_not_shown(self):
+        hidden = self.state.start_session("codex", connected=False)
+        self.close_card(5, hidden)
+        self.put_record(card_id(5), self.runs_of(hidden))
+        with mock.patch.object(host_runs, "read_run", side_effect=FileNotFoundError) as read_run:
+            self.read()
+        self.assertEqual([call.args[1] for call in read_run.call_args_list], [self.card])
+
+    def test_should_keep_fifty_full_results_of_closed_cards_below_100_kib(self):
+        texts = {"title": "\U0001f600" * cards.MAX_TITLE_CHARS, "script": "s" * 297 + ".sh"}
+        for position in range(3):
+            session = self.state.start_session("codex", position)
+            runs = self.runs_of(session)
+            for number in range(20):
+                self.close_card(number, session)
+                self.put_record(card_id(number), runs, **texts)
+        read = self.read()
+        self.assertEqual(len([entry for entry in read["recent"] if "run" in entry]), 50)
+        plain = {**read, "recent": [{**entry, "run": None} for entry in read["recent"]]}
+        self.assertLess(len(state.to_json(read)) - len(state.to_json(plain)), 100 * 1024)
+
+    def test_should_give_the_keys_of_the_example_file(self):
+        self.put_card("card-host-run", number=2)
+        for number in (1, 2):
+            self.put_record(card_id(number))
+        self.close_card(2)
+        read, shown = self.read(), example("state-example")
+        self.assertEqual(list(read["cards"][0]["run"]), list(shown["cards"][1]["run"]))
+        self.assertEqual(list(read["recent"][0]["run"]), list(shown["recent"][1]["run"]))
+        self.assertEqual(read["cards"][0].keys(), shown["cards"][1].keys())
 
 
 class AnswerTest(StateTestCase):

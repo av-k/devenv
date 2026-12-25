@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -28,7 +29,7 @@ sys.path.insert(0, str(REPOSITORY / "panel"))
 
 from devenv_panel import cards, server, state  # noqa: E402
 from devenv_panel.units import UNITS, Unit  # noqa: E402
-from panel_demo_state import PANEL, SLUG, FakeState, write_page_files  # noqa: E402
+from panel_demo_state import HOST_RUN_CARD, PANEL, RECORDER, SLUG, FakeState, write_page_files  # noqa: E402
 import panel_page_stub  # noqa: E402
 
 EXAMPLES = REPOSITORY / "tests" / "fixtures" / "panel"
@@ -622,6 +623,7 @@ class ProgramTest(unittest.TestCase):
         folder = self.root / "panel"
         (folder / "devenv_panel").mkdir(parents=True)
         shutil.copy(PANEL, folder)
+        shutil.copy(RECORDER, folder)
         for module in (PANEL.parent / "devenv_panel").glob("*.py"):
             shutil.copy(module, folder / "devenv_panel")
         write_page_files(folder / "devenv_panel" / "static", UNITS)
@@ -785,10 +787,26 @@ class ProgramTest(unittest.TestCase):
 
     def test_should_give_the_state_to_the_holder_of_the_printed_token(self):
         _, address, token = self.start(lang="ru")
+        self.assertEqual(self.state_of(address, token)["lang"], "ru")
+
+    def state_of(self, address, token):
         connection = http.client.HTTPConnection(address.replace("http://", ""), timeout=CLIENT_SECONDS)
         with contextlib.closing(connection):
             connection.request("GET", "/api/state", headers={"X-Devenv-Panel-Token": token})
-            self.assertEqual(json.loads(connection.getresponse().read())["lang"], "ru")
+            return json.loads(connection.getresponse().read())
+
+    def test_should_show_a_host_command_that_records_its_run(self):
+        made = FakeState(self.root / "made")
+        self.addCleanup(made.close)
+        made.start_session().submit(**HOST_RUN_CARD)
+        _, *page = self.start(workspace=made.workspace, state=made.state, host_run="exit 3; bash {script}")
+        command = self.state_of(*page)["cards"][0]["host_command"]
+        python, *options, recorder = shlex.split(command)[:5]
+        self.assertTrue(os.path.isabs(python))
+        self.assertEqual((options, recorder), (["-I", "-B", "-S"], str(self.program.with_name(RECORDER.name))))
+        run = subprocess.run(["bash", "-c", command], stdin=subprocess.DEVNULL, timeout=CLIENT_SECONDS)
+        shown = self.state_of(*page)["cards"][0]["run"]
+        self.assertEqual((run.returncode, shown["state"], shown["exit"]), (3, "ended", 3))
 
     def test_should_write_the_token_nowhere(self):
         process, _, token = self.start()

@@ -308,9 +308,10 @@ function moveSelection(step) {
 function renderDetails() {
   const entry = selectedCard();
   const box = byId('card-details');
-  // The waiting time changes all the time: it is written in place, so that it rebuilds nothing.
+  // The waiting time changes all the time: it is written in place, so that it rebuilds nothing. The record of a run is
+  // not shown here, and a new build would take back "Copied" right when the owner runs the command.
   const signature = entry
-    ? { ...entry, waiting_seconds: undefined }
+    ? { ...entry, waiting_seconds: undefined, run: undefined }
     : { gone: view.selected, hasCards: cards().length > 0 };
   renderWhenChanged(box, signature, () => entry ? detailParts(entry) : [emptyDetails()]);
   if (!entry) return;
@@ -407,9 +408,15 @@ function toggleChoice(entry, number) {
 }
 
 function hostRun(entry) {
-  if (entry.host_command !== null) return el('div', 'host-run', copyRow(entry.host_command));
+  if (entry.host_command !== null) return el('div', 'host-run', copyRow(entry.host_command), recordLine(entry));
   const reason = view.data.host_run_configured ? 'noCommand' : 'noTemplate';
   return el('div', 'host-run', copyRow(entry.card.script), el('p', '', t(reason)));
+}
+
+// An older panel gives no mark, and then nothing is said of a record.
+function recordLine({ host_command_recorded: isRecorded }) {
+  if (isRecorded === undefined) return null;
+  return el('p', 'note', t(isRecorded ? 'recordNote' : 'recordOff'));
 }
 
 function actions(entry) {

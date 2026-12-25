@@ -68,7 +68,8 @@
         "wake": "waiter"
       },
       "answer": null,
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
@@ -95,7 +96,16 @@
         "wake": "waiter"
       },
       "answer": null,
-      "host_command": "bash /home/dev/work/shop/.agents/hostrun/run.sh docs/T-7-reports/logs/itests-reports.sh"
+      "host_command": "/usr/bin/python3 -I -B -S /home/dev/devenv/panel/devenv-host-run /home/dev/.local/state/devenv-panel/shop-1a2b3c4d/sessions/devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719/runs/q-20261224T121200Z-00aa11bb 2222222222222222222222222222222222222222222222222222222222222222 -- bash -c 'bash /home/dev/work/shop/.agents/hostrun/run.sh docs/T-7-reports/logs/itests-reports.sh'",
+      "host_command_recorded": true,
+      "run": {
+        "state": "ended",
+        "run": 2,
+        "started": "2026-12-24T12:20:00Z",
+        "ended": "2026-12-24T12:24:09Z",
+        "exit": 3,
+        "same_card": true
+      }
     },
     {
       "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
@@ -122,7 +132,8 @@
         "wake": "waiter"
       },
       "answer": null,
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
@@ -152,7 +163,8 @@
         "wake": "next-message"
       },
       "answer": null,
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
@@ -183,7 +195,8 @@
         "answered": "2026-12-24T12:29:10Z",
         "text": "Kampagne verlängern"
       },
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",
@@ -213,7 +226,8 @@
         "answered": "2026-12-24T12:24:00Z",
         "seen": true
       },
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
@@ -238,7 +252,9 @@
         "wake": "next-message"
       },
       "answer": null,
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false,
+      "run": null
     },
     {
       "start": "devenv-shop-1a2b3c4d-agy-1.20261224T110000Z.c0ffee01",
@@ -269,7 +285,8 @@
         "wake": "waiter"
       },
       "answer": null,
-      "host_command": null
+      "host_command": null,
+      "host_command_recorded": false
     }
   ],
   "recent": [
@@ -287,7 +304,16 @@
       "agent": "codex",
       "id": "q-20261224T121100Z-abab0101",
       "reason": "answered-in-chat",
-      "closed": "2026-12-24T12:15:00Z"
+      "closed": "2026-12-24T12:15:00Z",
+      "run": {
+        "state": "ended",
+        "run": 1,
+        "started": "2026-12-24T12:13:00Z",
+        "ended": "2026-12-24T12:14:30Z",
+        "exit": 0,
+        "title": "Load the test data",
+        "script": "docs/T-7-reports/logs/load.sh"
+      }
     }
   ],
   "notices": [

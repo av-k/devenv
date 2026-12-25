@@ -7,23 +7,20 @@ ever written there.
 
 import contextlib
 import datetime
-import fcntl
-import json
 import os
 import re
-import secrets
 import shlex
 import unicodedata
 
-from devenv_panel import addons, cards, reports, safe_read
+from devenv_panel import addons, cards, host_runs, reports, safe_read
 from devenv_panel.output import MAX_NOTICES_PER_SOURCE, at_most, notice, to_json
+from devenv_panel.own_files import (
+    START_PATTERN, TEMPORARY_ENDING, is_locked, opened, own_subfolder, temporary_file, write_replacing)
 from devenv_panel.units import UNITS, UnitReader
 
 SWITCH = "inbox"
 # In settings/addons.json. Descriptions come and go, and the panel keeps the switches of those that are gone.
 MAX_SWITCHES = 100
-
-START_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{8}")
 
 # Start folders are never removed, so there can be many. The newest ones are read.
 MAX_START_NAMES = 20000
@@ -40,6 +37,9 @@ MAX_RECENT_PER_SESSION = 20
 MAX_RECENT = 50
 MAX_SESSIONS_SHOWN = 200
 MAX_SESSION_VALUE_CHARS = 300
+# The records of host runs that one state object reads, over all sessions: those of the recent cards first, so at least
+# 150 are left for the open cards.
+MAX_RUNS_READ = 200
 
 # What is looked through for the temporary name that a stopped write can leave.
 MAX_ANSWER_NAMES = 1000
@@ -60,8 +60,6 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 HIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
 
 HOST_RUN_FIELD = re.compile(r"\{(script|workspace)\}")
-TEMPORARY_HEX_BYTES = 8
-TEMPORARY_ENDING = re.compile(rf"[0-9a-f]{{{2 * TEMPORARY_HEX_BYTES}}}\.tmp")
 
 
 class RequestRefused(Exception):
@@ -115,11 +113,13 @@ class Panel:
     One call at a time, but for `with_units`: the units keep order among themselves.
     """
 
-    def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, now=utc_now):
+    def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, recorder=None, now=utc_now):
+        """`recorder`: the words that start devenv-host-run. Without them the host command is the plain template."""
         self.lang = lang
         self._folder = folder
         self._workspace = workspace
         self._host_run = host_run
+        self._recorder = recorder
         self._units = UnitReader(units, workspace, now=now)
         self._now = now
 
@@ -127,14 +127,14 @@ class Panel:
         """Tells owner-ask and panel-addon in the sessions which of the later things this panel takes."""
         capabilities = {"format": cards.FORMAT_VERSION, "card_keys": list(cards.LATER_CARD_KEYS),
                         "addons": [reports.SWITCH_CAPABILITY, reports.STATUS_CAPABILITY]}
-        with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
-            _write_replacing(settings, "capabilities.json", capabilities)
+        with self._opened() as folder, own_subfolder(folder, "settings") as settings:
+            write_replacing(settings, "capabilities.json", capabilities)
 
     def withdraw(self):
         """Takes back what `announce` said, as far as it can."""
         # A panel that is killed leaves the file behind: that is accepted.
         with contextlib.suppress(OSError, safe_read.Refused), self._opened() as folder, \
-                _opened(safe_read.open_subfolder(folder, "settings")) as settings:
+                opened(safe_read.open_subfolder(folder, "settings")) as settings:
             os.unlink("capabilities.json", dir_fd=settings)
 
     def read_state(self):
@@ -149,7 +149,10 @@ class Panel:
             switches, described = _read_switches(folder)
             later = set(_read_later(folder))
             starts = self._read_starts(folder, notices)
-        shown = _shown_starts(starts, notices)
+            shown = _shown_starts(starts, notices)
+            entries = self._card_entries(shown, later, now)
+            recent = _newest_recent(shown)
+            _add_runs(folder, shown, entries, recent, notices)
         for start in shown:
             notices += start.notices.entries()
         return {
@@ -161,8 +164,8 @@ class Panel:
             "described": described,
             "host_run_configured": self._host_run is not None,
             "sessions": [start.session_entry() for start in shown],
-            "cards": self._card_entries(shown, later, now),
-            "recent": _newest_recent(shown),
+            "cards": entries,
+            "recent": recent,
             "notices": _at_most_notices(notices),
         }
 
@@ -188,7 +191,7 @@ class Panel:
             if not _is_connected(start):
                 raise RequestRefused("session-not-connected")
             answer = self._new_answer(card, digest, content)
-            with _opened(safe_read.open_subfolder(start, "answers")) as answers:
+            with opened(safe_read.open_subfolder(start, "answers")) as answers:
                 _repair_answer(answers, card["id"])
                 _write_once(answers, f"{card['id']}.json", answer)
         self._units.make_due()
@@ -219,7 +222,7 @@ class Panel:
                 or type(on) is not bool and not is_by_default
                 or needs_seen and not _fits(seen, cards.DIGEST_PATTERN)):
             raise RequestRefused("bad-request")
-        with self._opened() as folder, _own_subfolder(folder, "settings") as settings:
+        with self._opened() as folder, own_subfolder(folder, "settings") as settings:
             data, is_there = _read_own_object(folder, "settings", "addons.json")
             switches, described = _stored_switches(data)
             is_clearing = is_by_default and switch_id in switches
@@ -237,7 +240,7 @@ class Panel:
                 switches[switch_id] = on
                 described[switch_id] = digest
             self._drop_surplus(switches, kept=(SWITCH, switch_id))
-            _write_replacing(settings, "addons.json", _switches_file(switches, described))
+            write_replacing(settings, "addons.json", _switches_file(switches, described))
         self._units.make_due()
 
     def _digest_of_switch(self, switch_id):
@@ -267,7 +270,7 @@ class Panel:
         except (FileNotFoundError, safe_read.Refused):
             yield None
             return
-        with _opened(workspace):
+        with opened(workspace):
             yield workspace
 
     def _session_file_of(self, sessions):
@@ -288,14 +291,14 @@ class Panel:
             return None
 
     def _opened(self):
-        return _opened(safe_read.open_folder(self._folder))
+        return opened(safe_read.open_folder(self._folder))
 
     def _read_starts(self, folder, notices):
         try:
             sessions = safe_read.open_subfolder(folder, "sessions")
         except FileNotFoundError:
             return []
-        with _opened(sessions):
+        with opened(sessions):
             names, more = safe_read.list_names(sessions, MAX_START_NAMES)
             names = sorted(filter(START_PATTERN.fullmatch, names), key=_start_time)
             if more or len(names) > MAX_STARTS_READ:
@@ -312,6 +315,7 @@ class Panel:
 
     def _card_entry(self, start, card, digest, answer, later, now):
         state, answer_object = answer
+        host_command, is_recorded = self._host_command(start, card, digest)
         return {
             "start": start.name,
             "session": start.session,
@@ -325,14 +329,24 @@ class Panel:
             "waiting_seconds": _seconds_since(card["created"], now),
             "card": card,
             "answer": answer_object,
-            "host_command": self._host_command(card),
+            "host_command": host_command,
+            "host_command_recorded": is_recorded,
         }
 
-    def _host_command(self, card):
+    def _host_command(self, start, card, digest):
+        """(the text that the owner copies or None, whether a run with it is recorded)."""
         if self._host_run is None or card["kind"] != cards.SCRIPT_KIND:
-            return None
+            return None, False
         values = {"script": card["script"], "workspace": self._workspace}
-        return HOST_RUN_FIELD.sub(lambda field: shlex.quote(values[field.group(1)]), self._host_run)
+        plain = HOST_RUN_FIELD.sub(lambda field: shlex.quote(values[field.group(1)]), self._host_run)
+        if self._recorder is None:
+            return plain, False
+        record = os.path.join(self._folder, "sessions", start.name, host_runs.FOLDER, card["id"])
+        words = [*self._recorder, record, digest, "--", "bash", "-c", plain]
+        if any(map(cards.FORBIDDEN_IN_TEXT.search, words)):
+            # The owner must see all of a longer text that he pastes, and that it is one line.
+            return plain, False
+        return shlex.join(words), True
 
     def _new_answer(self, card, digest, content):
         answer = {"format": cards.FORMAT_VERSION, "card": card["id"], "card_sha256": digest,
@@ -430,7 +444,7 @@ def _read_start(sessions, name, panel_notices):
         folder = safe_read.open_subfolder(sessions, name)
     except (FileNotFoundError, safe_read.Refused):
         return None
-    with _opened(folder):
+    with opened(folder):
         try:
             values = _read_session_values(folder)
         except FileNotFoundError:
@@ -466,6 +480,53 @@ def _newest_recent(starts):
     return sorted(entries, key=lambda entry: entry["closed"], reverse=True)[:MAX_RECENT]
 
 
+def _add_runs(folder, starts, entries, recent, notices):
+    """Puts the recorded run of the command into the entries of the host-run cards and of the recent cards."""
+    runs = _Runs(folder, {start.name: start.notices for start in starts})
+    # First: a note does not tell the kind of its card, so here nothing could say that a record was not read.
+    for entry in recent:
+        run, record = runs.of(entry)
+        if run:
+            entry["run"] = {**run, **{key: record[key] for key in ("title", "script") if key in record}}
+    for entry in entries:
+        if entry["card"]["kind"] == cards.SCRIPT_KIND:
+            run, record = runs.of(entry)
+            entry["run"] = {**run, "same_card": record["card_sha256"] == entry["sha256"]} if record else run
+    if runs.are_too_many:
+        notices.append(notice("session", "", host_runs.FOLDER, "too-many"))
+
+
+class _Runs:
+    """The records of host runs, at most MAX_RUNS_READ of them."""
+
+    def __init__(self, folder, notices):
+        self._folder = folder
+        self._notices = notices
+        self._left = MAX_RUNS_READ
+        self.are_too_many = False
+
+    def of(self, entry):
+        """(what the page gets about the last run of this card, its record); without a record ({state} or None, {})."""
+        if self._left == 0:
+            self.are_too_many = True
+            return {"state": "not-read"}, {}
+        self._left -= 1
+        start, card_id = entry["start"], entry["id"]
+        try:
+            with _opened_path(self._folder, "sessions", start, host_runs.FOLDER) as runs:
+                state, record = host_runs.read_run(runs, card_id)
+        except FileNotFoundError:
+            return None, {}
+        except safe_read.Refused as refusal:
+            self._notices[start].add(f"{host_runs.FOLDER}/{card_id}.json", refusal.problem)
+        except host_runs.BadRecord as bad:
+            self._notices[start].add(f"{host_runs.FOLDER}/{card_id}.json", bad.problem, bad.errors)
+        else:
+            shown = {key: record[key] for key in ("run", "started", "ended", "exit") if key in record}
+            return {"state": state, **shown}, record
+        return {"state": "unusable"}, {}
+
+
 def _read_session_values(folder):
     raw = safe_read.read_file(folder, "session", MAX_SESSION_FILE_BYTES)
     values = {}
@@ -478,20 +539,7 @@ def _read_session_values(folder):
 
 def _is_connected(start):
     """The launcher holds a lock on this file as long as the docker client of the session lives."""
-    try:
-        lock = os.open("alive.lock", safe_read.FILE_FLAGS, dir_fd=start)
-    except OSError:
-        return False
-    try:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return False
-    except BlockingIOError:
-        return True
-    except OSError:
-        return False
-    finally:
-        # Gives back the lock of a session that is gone.
-        os.close(lock)
+    return is_locked(start, "alive.lock")
 
 
 @contextlib.contextmanager
@@ -507,7 +555,7 @@ def _requests_of(start, notices):
     if requests is None:
         yield None
         return
-    with _opened(requests):
+    with opened(requests):
         yield requests
 
 
@@ -545,7 +593,7 @@ def _folder_with_ids(requests, folder_name, most_names, notices):
         notices.add(folder_name, refusal.problem)
         yield None, []
         return
-    with _opened(folder):
+    with opened(folder):
         try:
             names, more = safe_read.list_names(folder, most_names)
         except OSError:
@@ -591,7 +639,7 @@ def _read_checked(folder, folder_name, card_id, validate, id_key, notices):
 def _answer_state(start, card, digest, notices):
     """(`open`, `sent` or `changed`, the object of the answer file or None)."""
     try:
-        with _opened(safe_read.open_subfolder(start, "answers")) as answers:
+        with opened(safe_read.open_subfolder(start, "answers")) as answers:
             raw = _read_answer(answers, card["id"])
     except FileNotFoundError:
         return "open", None
@@ -627,7 +675,7 @@ def _repair_answer(answers, card_id):
 
 
 def _remove_temporary_names(folder, name):
-    """Removes the names of `_temporary_file` that are the same file as `name`."""
+    """Removes the names of `temporary_file` that are the same file as `name`."""
     with contextlib.suppress(OSError):
         kept = os.stat(name, dir_fd=folder, follow_symlinks=False)
         names, _ = safe_read.list_names(folder, MAX_ANSWER_NAMES)
@@ -658,11 +706,11 @@ def _checked_request(request, needed, optional=()):
 def _opened_start(folder, name):
     """A start folder that the panel lists: it is in `sessions` and has a `session` file."""
     try:
-        with _opened(safe_read.open_subfolder(folder, "sessions")) as sessions:
+        with opened(safe_read.open_subfolder(folder, "sessions")) as sessions:
             start = safe_read.open_subfolder(sessions, name)
     except (FileNotFoundError, safe_read.Refused):
         raise RequestRefused("no-such-card") from None
-    with _opened(start):
+    with opened(start):
         try:
             _read_session_values(start)
         except (FileNotFoundError, safe_read.Refused):
@@ -676,7 +724,7 @@ def _find_card(start, card_id):
     with _requests_of(start, notices) as requests:
         if requests is not None:
             try:
-                with _opened(safe_read.open_subfolder(requests, "cards")) as folder:
+                with opened(safe_read.open_subfolder(requests, "cards")) as folder:
                     found = _read_card(folder, card_id, notices)
             except (FileNotFoundError, safe_read.Refused):
                 found = None
@@ -740,15 +788,15 @@ def _read_later(folder):
 
 def _write_later(folder, entries):
     later = [{"start": start, "card": card_id} for start, card_id in entries]
-    with _own_subfolder(folder, "owner") as owner:
-        _write_replacing(owner, "later.json", {"format": 1, "later": later})
+    with own_subfolder(folder, "owner") as owner:
+        write_replacing(owner, "later.json", {"format": 1, "later": later})
 
 
 def _read_own_object(folder, subfolder, name):
     """(the object or None, whether the file is there) for a file that only the panel writes."""
     try:
-        with _opened(safe_read.open_subfolder(folder, subfolder)) as opened:
-            raw = safe_read.read_file(opened, name, cards.MAX_FILE_BYTES)
+        with opened(safe_read.open_subfolder(folder, subfolder)) as own:
+            raw = safe_read.read_file(own, name, cards.MAX_FILE_BYTES)
     except FileNotFoundError:
         return None, False
     except safe_read.Refused:
@@ -760,58 +808,19 @@ def _read_own_object(folder, subfolder, name):
 @contextlib.contextmanager
 def _opened_path(folder, *names):
     """The open folder below `folder` that is reached through these names, one by one."""
-    with contextlib.ExitStack() as opened:
+    with contextlib.ExitStack() as folders:
         for name in names:
-            folder = opened.enter_context(_opened(safe_read.open_subfolder(folder, name)))
+            folder = folders.enter_context(opened(safe_read.open_subfolder(folder, name)))
         yield folder
-
-
-@contextlib.contextmanager
-def _own_subfolder(folder, name):
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(name, 0o700, dir_fd=folder)
-    with _opened(safe_read.open_subfolder(folder, name)) as opened:
-        yield opened
-
-
-def _write_replacing(folder, name, value):
-    with _temporary_file(folder, name, value) as temporary:
-        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
 
 
 def _write_once(folder, name, value):
     """A link, not a rename: it fails when the name is taken, also by a file that came a moment ago."""
-    with _temporary_file(folder, name, value) as temporary:
+    with temporary_file(folder, name, value) as temporary:
         try:
             os.link(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
         except FileExistsError:
             raise RequestRefused("already-answered") from None
-
-
-@contextlib.contextmanager
-def _temporary_file(folder, name, value):
-    """The name of a complete file in the same folder; the name is gone at the end."""
-    temporary = f".{name}.{secrets.token_hex(TEMPORARY_HEX_BYTES)}.tmp"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                         dir_fd=folder)
-    try:
-        with open(descriptor, "wb") as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
-            stream.flush()
-            # An empty answer file after a power cut could not be written again.
-            os.fsync(descriptor)
-        yield temporary
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary, dir_fd=folder)
-
-
-@contextlib.contextmanager
-def _opened(descriptor):
-    try:
-        yield descriptor
-    finally:
-        os.close(descriptor)
 
 
 def _at_most_notices(notices):

@@ -5,6 +5,27 @@
 const assert = require('assert');
 const { textOf } = require('./page');
 
+const NOTE = 'The part before “--” records the start and the end for the Activity tab. ' +
+  'The part after it is your command.';
+const NOTE_RU = 'Часть до «--» записывает начало и конец для вкладки «Активность». Часть после — ваша команда.';
+const OFF = 'This command has no recorder, so the start and the end of the run are not recorded.';
+const OFF_RU = 'В этой команде нет программы записи, поэтому начало и конец запуска не записываются.';
+
+// Opens the host-run card of the example state with a command, with the mark as given; undefined leaves it out.
+async function onHostRun(page, mark, command = 'recorder -- bash -c check') {
+  const entry = page.state.cards.find((one) => one.card.title === 'Run the integration tests');
+  Object.assign(entry, { host_command: command, host_command_recorded: mark });
+  await page.start();
+  await page.click(page.byId('card-list').querySelectorAll('button')
+    .find((row) => textOf(row).includes(entry.card.title)));
+  return entry;
+}
+
+// The lines under the command: all but the row with the command and its button.
+function underCommand(page) {
+  return details(page).querySelector('.host-run').querySelectorAll('p');
+}
+
 // The first card of the example state: open, a choice of three, and the one that the page selects.
 function details(page) {
   return page.byId('card-details');
@@ -56,6 +77,36 @@ module.exports = (it) => {
     assert.strictEqual(option(page, 2).getAttribute('aria-pressed'), 'true');
     assert.strictEqual(textOf(sendButton(page)), 'Send: 2. Use the price list');
     assert.strictEqual(sendButton(page).disabled, false);
+  });
+
+  for (const [mark, english, russian] of [[true, NOTE, NOTE_RU], [false, OFF, OFF_RU]]) {
+    it(`should say under a command ${mark ? 'with' : 'without'} the recorder what is recorded`, async (page) => {
+      await onHostRun(page, mark);
+      assert.deepStrictEqual(underCommand(page).map((line) => [textOf(line), line.className]), [[english, 'note']]);
+      await page.chooseLanguage('ru');
+      assert.deepStrictEqual(underCommand(page).map(textOf), [russian]);
+    });
+  }
+
+  it('should say nothing of a record under the command of an older panel', async (page) => {
+    await onHostRun(page, undefined);
+    assert.strictEqual(underCommand(page).length, 0, textOf(details(page)));
+  });
+
+  it('should say nothing of a record when the card shows only the path of the script', async (page) => {
+    await onHostRun(page, false, null);
+    assert.deepStrictEqual(underCommand(page).map(textOf),
+      ['The panel gave no command for this card. Run this script on the host.']);
+  });
+
+  it('should not build the details again when only the record of a run changes', async (page) => {
+    const entry = await onHostRun(page, true);
+    entry.run = null;
+    await page.poll();
+    const before = details(page).querySelector('.copy');
+    entry.run = { state: 'started', run: 1, started: '2026-12-24T12:29:00Z', same_card: true };
+    await page.poll();
+    assert(details(page).querySelector('.copy') === before, 'the details were built again');
   });
 
   it('should close the details of a card that goes away', async (page) => {
