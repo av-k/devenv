@@ -6,9 +6,6 @@ A session puts a *card* on the panel: a question with its options. You answer it
 page, and the session takes the answer. The panel runs on your host and only you can open it.
 It shows all sessions of one project directory.
 
-A demo video of 78 seconds walks through the tabs: [English](../media/panel-demo-en.webm),
-[Russian](../media/panel-demo-ru.webm).
-
 ## Start the panel
 
 The panel needs `python3` 3.9 or newer on the host, and no Docker. Run it in the same project

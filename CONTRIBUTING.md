@@ -21,7 +21,7 @@ Report a security problem privately, see [SECURITY.md](SECURITY.md).
 | `AGENTS.md.example` | A starting point for the agent rules of a project |
 | `tests/` | The tests |
 | `guides/` | The guides; see [the list](guides/README.md) |
-| `media/` | The picture and the demo videos of the owner panel |
+| `media/` | The picture of the owner panel |
 
 To work on devenv with an agent, use a second clone as the project directory, and run the launcher
 from the clone that you installed. A session must not be able to change the launcher that starts it.
@@ -192,8 +192,8 @@ description of a workspace tool, is always data.
   at 100 characters.
 - Check a claim in the code before you write it. Copy messages from the code.
 - Do not write history, plans or work status.
-- Pictures and videos live in `media/` and show only the demo data of `tests/panel_demo_state.py`.
-  Make them again when the page changes.
+- Pictures live in `media/` and show only the demo data of `tests/panel_demo_state.py`. Make them
+  again when the page changes. Add no video file: GitHub does not play one from a repository.
 
 `python3 tests/test_docs.py` checks the Markdown links and their anchors, the unique headings, that
 each long option and each `DEVENV_` variable of the launcher is named, and that pointers in code

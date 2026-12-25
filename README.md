@@ -384,8 +384,6 @@ page with the questions of all sessions of one project directory.
 
 ![The Questions tab of the owner panel, with a card and its options](media/panel-questions-en.png)
 
-Demo video, 78 seconds: [English](media/panel-demo-en.webm), [Russian](media/panel-demo-ru.webm).
-
 ```bash
 cd ~/projects/shop && devenv panel
 ```
