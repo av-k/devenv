@@ -13,7 +13,7 @@
 # "devenv-deny:" ("devenv-deny6:" for IPv6), but dmesg and journalctl show
 # nothing by default: the rule fires in the container's network namespace,
 # whose log the kernel discards unless net.netfilter.nf_log_all_netns=1.
-# See "Seeing what the filter rejected" in README.md.
+# See "Seeing what the filter rejected" in guides/network.md.
 
 # --- Claude Code ---
 api.anthropic.com

@@ -33,7 +33,7 @@ SWITCHES = {"inbox": True}
 SESSIONS = [{"start": "a", "name": "claude"}]
 
 
-# In the frame that the page wants, as in README.md.
+# In the frame that the page wants, as in CONTRIBUTING.md.
 REPORTS_SCRIPT = """\
 /* global devenvPanel */
 'use strict';

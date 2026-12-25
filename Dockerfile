@@ -107,11 +107,11 @@ RUN chown -R root:root /home/node/.local /opt/codex \
 ENV DISABLE_AUTOUPDATER=1
 ENV CODEX_HOME=/home/node/.codex
 
-# UTF-8. The slim base ships no locales package and falls back to
-# ANSI_X3.4-1968, where non-ASCII breaks in ways that are hard to attribute:
-# `wc -m` counts bytes, case conversion and sorting mangle text, and anything
-# that asks the locale for an encoding gets ASCII. C.UTF-8 is built into glibc,
-# so this costs no package and no image size.
+# UTF-8. Without a LANG the image falls back to ANSI_X3.4-1968, where
+# non-ASCII breaks in ways that are hard to attribute: `wc -m` counts bytes,
+# case conversion and sorting mangle text, and anything that asks the locale
+# for an encoding gets ASCII. C.UTF-8 is built into glibc, so this costs no
+# package and no image size.
 #
 # Deliberately set here rather than before the installs: an earlier ENV would
 # invalidate every layer after it, and since the agents install their latest
@@ -210,7 +210,7 @@ RUN printf 'if [ "$(id -u)" -ne 0 ]; then\n    PATH="%s"\n    export PATH\nfi\n'
 # commits holds for any agent, without a hook of that agent's own. The
 # dispatcher is linked under each hook name; it runs the repository's own hook,
 # which git no longer runs itself, and then the project check of the same name -
-# see "Shared git hooks" in README.md. Root-owned and unwritable, like the
+# see guides/git-hooks.md. Root-owned and unwritable, like the
 # wrappers.
 #
 # Some names are left out on purpose, and a repository's own hook under one of
@@ -301,9 +301,9 @@ RUN status=0; \
     fi
 
 # The start program of the workspace: entrypoint.sh puts this helper before the
-# command when the owner allowed it on the host; see "A start program of the
-# workspace" in README.md. Not on PATH: nobody has to call it. Root-owned and
-# unwritable, like the wrappers.
+# command when the owner allowed it on the host; see "The start program" in
+# README.md. Not on PATH: nobody has to call it. Root-owned and unwritable,
+# like the wrappers.
 COPY session-start /opt/devenv/lib/session-start
 RUN chmod 0555 /opt/devenv/lib/session-start \
     && chown root:root /opt/devenv/lib/session-start

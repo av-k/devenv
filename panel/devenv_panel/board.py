@@ -1,9 +1,8 @@
 """Reads the ticket files of the workspace for the Conveyor of the owner panel.
 
 From `docs/<folder>/CONTEXT.md` it takes the quote form of the status block (the bullets `State`, `Waiting for`
-and `Next`) and the table under `## Work`. The rules are those of `tickets_summary.py` in the workspace, so both
-show the same words for a ticket. A session can write these files: they are read only through `safe_read`, and
-their text goes out as plain text, cut and without control characters.
+and `Next`) and the table under `## Work`. A session can write these files: they are read only through
+`safe_read`, and their text goes out as plain text, cut and without control characters.
 
 Not safe for two threads at once: `units.UnitReader` never runs two reads of one unit at the same time.
 """
@@ -39,7 +38,7 @@ WAITING_PARTIES = ("owner", "host", "agent", "ci", "dependency", "none")
 FIELD_NAMES = ("State", "Waiting for")
 SPACE_LIKE = frozenset("\t\n\v\f\r\x85\u2028\u2029")
 
-# The patterns are those of `tickets_summary.py`. The last two forms are only told apart, not read.
+# The last two forms are only told apart, not read.
 WORD = r"(?:Status|Статус)\b"
 STATUS_STARTS = {
     "quote": re.compile(rf">\s*\*\*{WORD}"),

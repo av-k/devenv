@@ -4,8 +4,8 @@
 # Best effort, not a guarantee. Domains are resolved once at container start
 # and pinned as IP addresses. Large CDNs rotate addresses, so a long session
 # may start seeing denials for hosts that were reachable earlier; restarting
-# the container re-resolves them. Read docs/SECURITY-CONTEXT.md for what this
-# does and does not protect against.
+# the container re-resolves them. Read SECURITY.md for what this does and does
+# not protect against.
 set -eu
 
 ALLOWLIST="${DEVENV_ALLOWLIST:-/etc/devenv/allowlist.txt}"

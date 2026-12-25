@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """session-start: runs the start program of the workspace, then becomes the command of the session.
 
-entrypoint.sh calls it only when the launcher says that the owner allowed the start program; see "A start
-program of the workspace" in README.md. Whatever happens to the program, the command starts. The one exception
+entrypoint.sh calls it only when the launcher says that the owner allowed the start program; see "The start
+program" in README.md. Whatever happens to the program, the command starts. The one exception
 is a stop signal while the program runs: then the container is being stopped.
 
 IGNORED is the mask of the signals that were ignored before this program, as in SigIgn of /proc/self/status.

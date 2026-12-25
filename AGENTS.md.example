@@ -8,7 +8,7 @@ Nothing reads this file automatically. AGENTS.md is the common name for an
 agent context file, and Claude Code's is CLAUDE.md, so a one-line CLAUDE.md
 containing "@AGENTS.md" keeps every agent on one copy. The sandbox neither
 reads nor enforces anything below — it only limits what an agent can reach.
-The reasoning behind these conventions is in devenv's README.
+devenv's README.md, "Several agents", says how to run more than one agent.
 -->
 
 Keep this file short. Detail belongs in files an agent reads on demand, not in

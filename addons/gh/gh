@@ -8,8 +8,8 @@ refused before gh starts: close, reopen, review, release, repository
 changes, `gh api`, `gh auth` except `status`, aliases and extensions. A merge
 runs only for a repository and base branch the owner wrote into
 MERGE_POLICY_PATH from the host. The host hands a token over with /usr/bin/gh
-itself. The PermissionRequest hook loads this file for the same rules. README
-"The gh add-on" has the reasons.
+itself. The PermissionRequest hook loads this file for the same rules.
+guides/gh-add-on.md describes the operations and the limits.
 """
 
 import json
@@ -79,7 +79,7 @@ MERGE = ("pr", "merge")
 
 class Refused(Exception):
     def __init__(self, operation, reason):
-        super().__init__(f'gh {operation}: {reason} is not allowed in a devenv session (README "The gh add-on")')
+        super().__init__(f'gh {operation}: {reason} is not allowed in a devenv session (devenv: guides/gh-add-on.md)')
 
 
 def main():

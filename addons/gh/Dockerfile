@@ -6,7 +6,7 @@
 #
 # The image carries the program and no credentials. A session starts logged
 # out, and the owner hands one running session a token from the host - see
-# "The gh add-on" in README.md. Nothing here, in the launcher or in a volume
+# guides/gh-add-on.md. Nothing here, in the launcher or in a volume
 # gives a session a token.
 #
 # Sessions run behind the egress filter, so everything is installed here, at
@@ -106,12 +106,12 @@ COPY --chown=0:0 --chmod=0555 gh-auto-approve /opt/devenv/lib/
 
 # Claude Code asks before `gh`, `devenv-push` and `git push` calls, in every
 # project and in auto mode too, refuses gh called by an absolute path, and runs
-# the autonomous-mode hook; README.md says which forms of a command the rules
-# match. A drop-in file rather than managed-settings.json, so it merges with a
-# policy file the base or another add-on may bring. JSON has no comments, so
-# the reasons and the limits are in README.md, "The gh add-on". Root-owned and
-# read-only, like everything else the session must not change; set on this file
-# alone, so other policy files keep their own owner and mode.
+# the autonomous-mode hook; guides/gh-add-on.md says which forms of a command
+# the rules match. A drop-in file rather than managed-settings.json, so it
+# merges with a policy file the base or another add-on may bring. JSON has no
+# comments, so the rules and their limits are in guides/gh-add-on.md. Root-owned
+# and read-only, like everything else the session must not change; set on this
+# file alone, so other policy files keep their own owner and mode.
 COPY --chown=0:0 --chmod=0444 managed-settings.json /etc/claude-code/managed-settings.d/50-devenv-gh.json
 
 # The three programs start in the image, not first in a session: the wrapper

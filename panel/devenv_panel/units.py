@@ -1,7 +1,8 @@
 """The units of the panel: the parts of the page that have a tab, and mostly data, of their own.
 
-`UNITS` is the one place that names them all; "Adding a part to the panel" in README.md says how to add one. A unit
-is code of this repository. What it reads is not: sessions write the workspace, so a reader goes through `safe_read`.
+`UNITS` is the one place that names them all; "Adding a tab to the panel" in CONTRIBUTING.md says how to add
+one. A unit is code of this repository. What it reads is not: sessions write the workspace, so a reader goes through
+`safe_read`.
 """
 
 import dataclasses
