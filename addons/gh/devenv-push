@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Pushes one branch of a repository in /app to GitHub, with the token handed to this session.
+"""Pushes one branch of a repository in the session to GitHub, with the token handed to this session.
 
 Usage: devenv-push <repository folder> <branch>
 
@@ -13,8 +13,8 @@ The push itself runs from an empty transport repository in a temporary folder
 that reads the objects of the work repository: the work repository's config,
 hooks and remotes take no part in it, so nothing in them can change the URL,
 the network settings or the credentials. Pre-commit and the review before the
-push are the agent's duty; this program does not check them. README "The gh
-add-on" has the reasons.
+push are the agent's duty; this program does not check them.
+guides/gh-add-on.md, "Pushing a branch", has the reasons.
 """
 
 import os

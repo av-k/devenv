@@ -151,28 +151,35 @@ devenv-push /app agent/claude/reports
 
 It is the only push that the add-on offers a session. It sends the commit that the local branch
 points to. It sends it to the branch of the same name on GitHub, with the token that you handed to
-the session. It refuses:
+the session. The caller chooses the repository and the branch: the program does not check that
+they belong to the task of the session. It refuses:
 
 - `main`, `master`, `develop`, `staging`, `production`, `release`, any branch that starts with
   `release/` or `release-`, and the default branch of the repository as GitHub reports it;
 - a folder that is not the top folder of a repository, and a repository whose `origin` is not one
   github.com repository;
-- a partial clone (`git clone --filter`): the push needs every object in the repository itself. A
-  shallow clone works.
+- a clone that Git marks as partial (`git clone --filter`): the push needs every object in the
+  repository itself. A shallow clone works.
 
-It never forces, so it does not overwrite a branch that moved on GitHub. It sends no tags. It
-pushes the commit that it read at the start, also if `HEAD` in the shared worktree moves in the
-meantime. It does not update `refs/remotes/origin/<branch>`; `git fetch` does that.
+A refusal prints `devenv-push:` with the reason and ends with 1. Otherwise the exit code is the
+one of the push.
 
-**The repository takes no part in the push.** From the repository it reads only these: its top
-folder, the commit of the branch, `origin`, whether it is a partial clone, where its objects are,
-and where a shallow history ends. The push runs from an empty bare repository in a temporary folder
-that borrows those objects. That repository has no config, no hooks, no remotes and no refs. So
-nothing in the config of your repository changes where the push goes or what runs: no `insteadOf`
-rewrite, no remote named like the URL, no proxy, TLS or header setting, no `core.hooksPath`, no
-`core.askPass`. The `pre-push` hook of the repository does not run. Git reads no system or global
-config and nothing from the environment of the caller. It gets the credentials of `/usr/bin/gh`
-for `https://github.com`, with `HOME` set to the home of the user.
+It never forces: GitHub takes the push only if the new commit contains all commits that the branch
+already has there. It sends no tags. It pushes the commit that it read at the start, also if `HEAD`
+in the shared worktree moves in the meantime. It does not update `refs/remotes/origin/<branch>`;
+`git fetch` does that.
+
+**The repository takes no part in the push itself.** Before the push, the program reads these from
+the repository: its top folder, the commit of the branch, the URL of `origin`, whether it is a
+partial clone, where its objects are, and where a shallow history ends. These reads use the
+repository's own Git settings, which a session can change. The push then runs from an empty bare
+repository in a temporary folder that borrows those objects. That repository has no hooks, no
+remotes and no refs, and only the settings of a new repository. So after the URL of `origin` is
+read, nothing in the config of your repository changes where the push goes or what runs in it: no
+`insteadOf` rewrite, no `pushurl`, no remote named like the URL, no proxy, TLS or header setting,
+no `core.hooksPath`, no `core.askPass`. The `pre-push` hook of the repository does not run. Git
+reads no system or global config and nothing from the environment of the caller. It gets the
+credentials of `/usr/bin/gh` for `https://github.com`, with `HOME` set to the home of the user.
 
 It does not check pre-commit, tests, the review, or what the commits contain. Those are rules of
 your project for the agent. You watch the rest.
@@ -205,7 +212,7 @@ While the marker is valid, the `PermissionRequest` hook of the add-on answers "a
 session. It does so only for a Bash call that is one of these, written as plain words:
 
 - a `gh` call that the wrapper would run (the wrapper checks it again when it runs);
-- `devenv-push <folder> <branch>`.
+- `devenv-push <folder> <branch>` (the program checks the folder and the branch when it runs).
 
 In the same time, the hook refuses a call that runs `gh` or `devenv-push` in any other form. It
 gives the agent a reason, and the agent runs the call again as one plain call. You are not asked.
