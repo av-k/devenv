@@ -13,7 +13,7 @@ const fs = require('fs');
 const { inspect } = require('util');
 const { Page } = require('./page');
 
-const CASE_FILES = ['./cases_units', './cases_inbox', './cases_addons', './cases_texts'];
+const CASE_FILES = ['./cases_units', './cases_inbox', './cases_addons', './cases_activity', './cases_texts'];
 const CASE_MS = 3000;
 
 const cases = new Map();

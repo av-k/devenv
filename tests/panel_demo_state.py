@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a demo state folder for a manual look at the owner panel: python3 tests/panel_demo_state.py EMPTY_FOLDER
 
-It makes a small workspace and the state folder of three fake sessions, holds the locks of two of them, prints the
+It makes a small workspace and the state folder of four fake sessions, holds the locks of three of them, prints the
 command that starts the panel on it, and waits until it is stopped. The panel tests build their folders with the
 same class, and small stand-ins for the files of the page.
 """
@@ -293,6 +293,8 @@ def build(root):
     agy.disconnect()
     answered = codex.submit(**{**CONFIRM_CARD, "title": "Keep the old export format"})
     answer_first_option(panel, codex, answered)
+    # A session without a card: the Activity tab cannot tell what it does.
+    state.start_session("claude", number=2, role="write the docs")
     return state
 
 
@@ -311,7 +313,7 @@ def main(arguments):
         print(f"not an empty folder: {root}", file=sys.stderr)
         return 2
     state = build(root)
-    print("Two sessions are connected until this script is stopped. Start the panel with:")
+    print("Three sessions are connected until this script is stopped. Start the panel with:")
     print(shlex.join(panel_command(state)), flush=True)
     try:
         threading.Event().wait()

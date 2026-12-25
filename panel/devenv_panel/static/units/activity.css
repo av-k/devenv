@@ -1,0 +1,9 @@
+/* One column at every width. A long path or role breaks anywhere. */
+[data-unit="activity"] { max-width: 820px; overflow-wrap: anywhere; }
+[data-unit="activity"] .block { margin-bottom: 10px; }
+[data-unit="activity"] h3 { margin: 10px 0 2px; font-size: 13.5px; }
+[data-unit="activity"] .list p { margin: 2px 0; }
+[data-unit="activity"] li { padding: 4px 0; border-top: 1px solid var(--hairline); }
+[data-unit="activity"] .block > button { margin-top: 10px; }
+[data-unit="activity"] .quiet { padding: 5px 2px; border-bottom: 1px solid var(--hairline); font-size: 13.5px; }
+[data-unit="activity"] .quiet p { margin: 2px 0; }

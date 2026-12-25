@@ -280,7 +280,8 @@ class PageTextsTest(unittest.TestCase):
         scripts = self.script + "".join(script for _, script in self.units.values())
         links = re.findall(r"\bopenTab\('(\w+)'(?:, '(\w+)')?\)", scripts)
         self.assertGreater(len(links), 2)
-        self.assertEqual({unit for unit, _ in links} - set(UNITS), set())
+        # `inbox` is the tab of the core.
+        self.assertEqual({unit for unit, _ in links} - {*UNITS, "inbox"}, set())
         sections = {section["id"] for section in self.units["help"][0]["en"]["sections"]}
         self.assertEqual({part for unit, part in links if unit == "help" and part} - sections, set())
 

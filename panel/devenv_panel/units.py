@@ -70,6 +70,7 @@ def no_session_file(start, name, most_bytes):
 
 
 UNITS = (
+    Unit(id="activity", script="activity.js", style="activity.css"),
     Unit(id="conveyor", read=board.read_unit, most_bytes=512 * 1024, folder="docs",
          script="conveyor.js", style="conveyor.css"),
     Unit(id="addons", read=addons.read_unit, most_bytes=384 * 1024, folder=".agents/addons",

@@ -504,10 +504,12 @@ class PageFilesTest(unittest.TestCase):
         self.page.write_text("<head>\n<!-- unit styles -->\n<b>\n  <!-- unit scripts -->\n</head>\n")
         self.assertEqual(self.read_page(), """\
 <head>
+<link rel="stylesheet" href="/static/units/activity.css">
 <link rel="stylesheet" href="/static/units/conveyor.css">
 <link rel="stylesheet" href="/static/units/addons.css">
 <link rel="stylesheet" href="/static/units/help.css">
 <b>
+<script src="/static/units/activity.js" defer></script>
 <script src="/static/units/conveyor.js" defer></script>
 <script src="/static/units/addons.js" defer></script>
 <script src="/static/units/help.js" defer></script>
@@ -743,7 +745,7 @@ class ProgramTest(unittest.TestCase):
     def test_should_refuse_to_start_with_units_that_cannot_stand_together(self):
         with open(self.program.parent / "devenv_panel" / "units.py", "a") as module:
             module.write("\nUNITS += UNITS[:1]\n")
-        self.assert_refused("two units have the id 'conveyor'")
+        self.assert_refused(f"two units have the id {UNITS[0].id!r}")
 
     def capabilities_file(self):
         return self.state / SLUG / "settings" / "capabilities.json"

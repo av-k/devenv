@@ -369,7 +369,8 @@ class ReportsTestCase(unittest.TestCase):
 
     def read(self):
         """(the entries without the panel's own, the notices of the unit), from a panel that has read nothing yet."""
-        panel = state.Panel(str(self.state.folder), str(self.state.workspace), units=(units.UNITS[1],), now=lambda: NOW)
+        addons_unit = {unit.id: unit for unit in units.UNITS}["addons"]
+        panel = state.Panel(str(self.state.folder), str(self.state.workspace), units=(addons_unit,), now=lambda: NOW)
         whole = panel.with_units({**panel.read_core(), "notices": []})
         self.sessions = [session["start"] for session in whole["sessions"]]
         self.assertIsNone(whole["units"]["addons"]["problem"])
@@ -568,7 +569,8 @@ class ReportBounds(ReportsTestCase):
                              session_file=session_file)
 
     def assert_fits(self, data, notices):
-        self.assertLessEqual(len(output.to_json(data)), units.UNITS[1].most_bytes)
+        most_bytes = {unit.id: unit.most_bytes for unit in units.UNITS}["addons"]
+        self.assertLessEqual(len(output.to_json(data)), most_bytes)
         self.assertLessEqual(len(output.to_json(notices)), units.MOST_NOTICES_BYTES)
 
     def test_should_read_at_most_300_files_and_say_too_many(self):

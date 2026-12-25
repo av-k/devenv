@@ -89,7 +89,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_should_take_the_units_of_the_panel(self):
         check_registry(UNITS)
-        self.assertEqual([one.id for one in UNITS], ["conveyor", "addons", "help"])
+        self.assertEqual([one.id for one in UNITS], ["activity", "conveyor", "addons", "help"])
 
     def test_should_refuse_an_id_that_breaks_the_rule(self):
         for unit_id in ("", "Reports", "1a", "a_b", "a/b", "a\n", "a" * 32):
@@ -358,7 +358,7 @@ class SizeTest(ReaderTestCase):
         for number in range(units.addons.MOST_FILES):
             lines = [f"{key:k<40}=\x01" for key in range(units.addons.MOST_MESSAGES)]
             (folder / f"{number:a<40}.conf").write_text("\n".join(lines))
-        entries, notices = self.read(self.reader(UNITS[1]))
+        entries, notices = self.read(self.reader({one.id: one for one in UNITS}["addons"]))
         self.assertEqual((entries["addons"]["problem"], len(notices), len(notices[0]["errors"])), (None, 10, 10))
 
     def test_should_cut_the_notices_of_all_units_and_name_the_one_that_has_more(self):
@@ -499,6 +499,11 @@ class PanelTest(PanelTestCase):
         shown.append(panel.read_state()["units"]["addons"]["data"][0]["switch"]["on"])
         self.assertEqual(shown, [True, False])
 
+    def test_should_give_no_entry_for_the_activity_tab(self):
+        # The page draws it from the sessions and cards that the state has: a reader could only send them again.
+        entries = self.new_panel(UNITS).read_state()["units"]
+        self.assertEqual(list(entries), ["conveyor", "addons"])
+
     def test_should_give_the_core_without_the_units(self):
         panel = self.new_panel((unit(read=lambda context: (1, [workspace_notice("a", "cut")])),))
         core = panel.read_core()
@@ -556,7 +561,7 @@ class NewUnitTest(PanelTestCase):
 
     def test_should_name_the_files_of_a_new_unit_last_in_the_page(self):
         lines = self.get("/")[1].split("\n")
-        self.assertEqual([line for line in lines if "/units/" in line][3::4],
+        self.assertEqual([line for line in lines if "/units/" in line][4::5],
                          ['<link rel="stylesheet" href="/static/units/reports.css">',
                           '<script src="/static/units/reports.js" defer></script>'])
 

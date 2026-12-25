@@ -316,6 +316,12 @@ class CardsTest(StateTestCase):
         self.put_card(title="Another question")
         self.assertEqual(self.only_card()["state"], "changed")
 
+    def test_should_mark_a_host_run_card_as_changed_when_an_answer_is_there(self):
+        self.answer(self.put_card())
+        self.put_card("card-host-run")
+        entry = self.read()["cards"][0]
+        self.assertEqual((entry["card"]["kind"], entry["state"]), ("host-run", "changed"))
+
     def test_should_show_every_card_of_a_lost_session_as_not_connected(self):
         self.answer(self.put_card())
         self.session.disconnect()
@@ -908,13 +914,14 @@ class EncodeStateTest(StateTestCase):
 
     def test_should_drop_a_board_over_512_kib(self):
         over = {**BOARD, "stations": ["x" * (512 * 1024)]}
-        self.panel = self.new_panel(units=(dataclasses.replace(UNITS[0], read=lambda context: (over, [])),))
+        board_unit = {unit.id: unit for unit in UNITS}["conveyor"]
+        self.panel = self.new_panel(units=(dataclasses.replace(board_unit, read=lambda context: (over, [])),))
         kept = json.loads(state.encode_state(self.read()))
         self.assertEqual(kept["units"]["conveyor"],
                          {"data": None, "read_at": "2026-12-24T12:30:00Z", "problem": "too-big"})
 
     def test_should_drop_the_board_reader_s_items_before_the_panel_drops_the_board(self):
-        self.assertLess(board.MOST_BOARD_BYTES, UNITS[0].most_bytes)
+        self.assertLess(board.MOST_BOARD_BYTES, {unit.id: unit for unit in UNITS}["conveyor"].most_bytes)
 
     def test_should_leave_half_of_the_state_to_the_cards(self):
         self.assertLessEqual(MOST_UNITS_BYTES, state.MAX_STATE_BYTES // 2)
@@ -950,6 +957,26 @@ class EncodeStateTest(StateTestCase):
         encoded = state.encode_state(read, most_bytes=4000)
         self.assertLessEqual(len(encoded), 4000)
         self.assertLess(len(json.loads(encoded)["sessions"]), 40)
+
+    def test_should_count_the_open_cards_of_a_session_also_when_they_are_cut(self):
+        sessions = [self.session, *(self.state.start_session() for _ in range(49))]
+        for number in range(300):
+            self.put_card(number=number, session=sessions[number % 50])
+        read = self.read()
+        room_for_ten = len(state.to_json({**read, "cards": []})) + 10 * len(state.to_json(read["cards"][0]))
+        kept = json.loads(state.encode_state(read, most_bytes=room_for_ten))
+        self.assertEqual([(entry["connected"], entry["open_cards"]) for entry in kept["sessions"]], [(True, 6)] * 50)
+        self.assertIn(len({entry["start"] for entry in kept["cards"]}), range(1, 50))
+
+    def test_should_say_that_sessions_are_cut_when_no_room_for_another_notice_is_left(self):
+        read = self.read()
+        full = [output.notice("session", f"start-{number}", "cards", "too-many") for number in range(50)]
+        read = {**read, "sessions": read["sessions"] * 40, "notices": full}
+        room_for_some = len(state.to_json({**read, "sessions": []})) + 1000
+        kept = json.loads(state.encode_state(read, most_bytes=room_for_some))
+        self.assertLess(len(kept["sessions"]), 40)
+        self.assertEqual((len(kept["notices"]), kept["notices"][-1]),
+                         (50, output.notice("session", "", "sessions", "cut")))
 
     def test_should_refuse_to_write_a_number_that_is_not_json(self):
         with self.assertRaises(ValueError):

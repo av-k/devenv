@@ -466,15 +466,37 @@ port. A second panel cannot use a port that is taken.
 
 ### What you see
 
-The page has four tabs: **Questions** (the cards), **Conveyor** (the state of the
-tickets), **Add-ons** (tool descriptions with their switches and reports, and
-*notices* about files the panel could not use) and **Help**. Blocking cards come first, and
-within them the oldest. A list at the side shows the sessions, with their
-`--role`.
+The page has five tabs: **Questions** (the cards), **Activity** (for each
+session its open cards, the answers that you sent for them and its last closed
+cards), **Conveyor** (the state of the tickets), **Add-ons** (tool descriptions
+with their switches and reports, and *notices* about files the panel could not
+use) and **Help**.
+Blocking cards come first, and within them the oldest. A list at the side of
+**Questions** shows the sessions, with their `--role`.
+
+After an update of the launcher, stop `devenv panel` and start it again: a panel
+that still runs does not show a tab that the update added.
+
+**Activity** shows what the sessions sent, not what they do. A connected session
+is not called working: when the panel knows of no open card of it, its activity
+is unknown. A `host-run` card means that a session asked for the run. The panel
+cannot tell whether the script was started or has ended. What the tab shows and
+counts has limits:
+
+- For a card with your answer it shows the title and the time, not the answer.
+- For a connected session with open cards it shows the last three closing notes
+  that the panel has, and for one without open cards the last note. There is no
+  total.
+- The count of open cards is the count of the cards that the panel read, at most
+  100 of a session. The tab says how many of them an answer of the panel left
+  out because it was too large.
+- Notices have limits too, so a notice about a later session can be missing.
+- The tab warns when the panel reached its session limit or its answer was too
+  large.
 
 **Help** explains the page itself: how to answer, the marks in the list, the
-keys, the Conveyor, the notices and the settings. The key `?` opens it from
-everywhere but a text field.
+keys, the Activity tab, the Conveyor, the notices and the settings. The key `?`
+opens it from everywhere but a text field.
 
 Answering a question takes two steps, so one wrong click sends nothing. First choose an
 option or type your own answer. Then press the send button, which names what it
@@ -498,7 +520,7 @@ On the page a card can be in one of these states:
 | State | Meaning |
 | --- | --- |
 | open | Waits for you |
-| sent | You answered and the session has not taken the answer yet. After that the card moves to the recent cards |
+| sent | You sent an answer and the card is still open. When the session has taken the answer and closed the card, it moves to the recent cards |
 | changed | The session rewrote the card after your answer, or the stored answer can no longer be read. The answer does not count. Answer in the terminal |
 | connection lost | The panel does not see a running session, so nothing can be sent to it |
 
@@ -792,10 +814,12 @@ shown. The switch `inbox` belongs to `owner-ask`; when it is unset, it is on.
 
 ### Adding a part to the panel
 
-The Conveyor, the Add-ons tab and the Help are *units*. A new tab with its own
-data is one reader in Python, one page script, an optional style sheet, their
-tests, and one entry in `UNITS` in `panel/devenv_panel/units.py`. Nothing else
-changes. The order of the entries is the order of the tabs after **Questions**:
+**Activity**, the Conveyor, the Add-ons tab and the Help are *units*. A new tab
+with its own data is one reader in Python, one page script, an optional style
+sheet, their tests, and one entry in `UNITS` in `panel/devenv_panel/units.py`.
+Nothing else changes. A tab that only shows what the state object has already,
+like Activity, needs no reader. The order of the entries is the order of the
+tabs after **Questions**:
 
 ```python
 Unit(id="reports", read=reports.read_unit, most_bytes=64 * 1024, folder="reports",
@@ -922,6 +946,8 @@ What does not hold, or is not there:
 - `owner-ask` does not know whether `devenv panel` is running. A card sent
   without it waits until you start the panel.
 - A session that never calls `owner-ask` asks in its terminal as before.
+- The panel does not see processes: neither what a session does nor whether a
+  host script runs.
 - Without an open page nothing tells you that a question waits: the number in the
   title, the icon and the notifications all come from the page.
 - Old start folders pile up. The panel reads the newest 1000.

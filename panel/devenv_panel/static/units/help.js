@@ -40,7 +40,7 @@
           id: 'sent',
           title: 'What happens after you send',
           parts: [
-            'The card is “{markSent}” until the session takes the answer. Then it moves to the recent cards.',
+            'The card is “{markSent}” until the session takes the answer and closes the card. Then it moves to the recent cards.',
             'Some sessions do not wake by themselves. Such a session takes the answer when its agent next runs `owner-ask check`, usually at your next message to it. Its card says so.',
             'An answer is a choice inside the task that the session already has. It is not a permission to commit, push, merge, deploy or install: the session must ask for those in its terminal. The agent is told so with every answer, but nothing enforces it.'
           ]
@@ -52,7 +52,7 @@
             [
               '“{blocking}”: the session says that it cannot go on without you. These cards come first.',
               '“{canWait}”: the session does not need the answer at once.',
-              '“{markSent}”: you answered, and the session has not taken the answer yet.',
+              '“{markSent}”: you sent an answer, and the card is still open.',
               '“{markDraft}”: you chose or typed something and did not send it. A reload of the page removes it.',
               '“{markLater}”: you put the card off.',
               '“{markLost}”: the panel does not see a running session, so nothing can be sent to it.',
@@ -65,6 +65,17 @@
           title: 'The button “{later}”',
           parts: [
             'It moves the card to a group further down in your list, and nothing more. The session is not told and still waits. You can take the card back with a button in its details.'
+          ]
+        },
+        {
+          id: 'activity',
+          title: 'Activity',
+          parts: [
+            'The tab Activity shows for each session its open cards, the answers that you sent for them and its last closed cards. It does not show what a session does. A connected session stands under “Activity unknown” when the panel knows of no open card of it: the panel cannot tell whether it works.',
+            'A card with a script for the host means that the session asked for the run. The panel cannot tell whether the script was started or has ended.',
+            'For a card with your answer the tab shows the title and the time, not the answer.',
+            'Of the closed cards it shows only the last closing notes that the panel has, at most three, with no total. The count of open cards is the count of the cards that the panel read.',
+            'The tab warns when the panel reached its session limit or its answer was too large. Notices have limits too, so one about a later session can be missing.'
           ]
         },
         {
@@ -179,7 +190,7 @@
           id: 'sent',
           title: 'Что происходит после отправки',
           parts: [
-            'На карточке стоит «{markSent}», пока сессия не заберёт ответ. Потом карточка уходит в недавние.',
+            'На карточке стоит «{markSent}», пока сессия не заберёт ответ и не закроет карточку. Потом карточка уходит в недавние.',
             'Некоторые сессии не просыпаются сами. Такая сессия заберёт ответ, когда её агент в следующий раз выполнит `owner-ask check`, обычно при вашем следующем сообщении в ней. На карточке об этом сказано.',
             'Ответ — это выбор внутри задачи, которая у сессии уже есть. Это не разрешение на коммит, push, слияние, деплой или установку: о них сессия должна спросить в своём терминале. Агенту говорят об этом с каждым ответом, но технически это ничем не закреплено.'
           ]
@@ -191,7 +202,7 @@
             [
               '«{blocking}»: сессия говорит, что без вас не может продолжить. Такие карточки стоят первыми.',
               '«{canWait}»: ответ нужен сессии не сразу.',
-              '«{markSent}»: вы ответили, но сессия ещё не забрала ответ.',
+              '«{markSent}»: вы отправили ответ, а карточка ещё открыта.',
               '«{markDraft}»: вы что-то выбрали или написали, но не отправили. После перезагрузки страницы черновик пропадёт.',
               '«{markLater}»: вы отложили карточку.',
               '«{markLost}»: пульт не видит работающей сессии, отправить ей ничего нельзя.',
@@ -204,6 +215,17 @@
           title: 'Кнопка «{later}»',
           parts: [
             'Она только переносит карточку в группу ниже в вашем списке. Сессия об этом не узнаёт и по-прежнему ждёт. Вернуть карточку можно кнопкой в её подробностях.'
+          ]
+        },
+        {
+          id: 'activity',
+          title: 'Активность',
+          parts: [
+            'Вкладка «Активность» показывает по каждой сессии её открытые карточки, ваши отправленные ответы по ним и последние закрытые карточки. Что сессия делает, там не видно. Сессия на связи стоит в группе «Активность неизвестна», когда пульт не знает о её открытых карточках: работает ли она, он сказать не может.',
+            'Карточка со скриптом для хоста значит, что сессия попросила его запустить. Запущен ли скрипт и завершился ли он, пульт не знает.',
+            'По карточке с вашим ответом вкладка показывает заголовок и время, но не сам ответ.',
+            'Из закрытых карточек видны только последние записи о закрытии, которые есть у пульта, не больше трёх, без общего числа. Число открытых карточек — это число карточек, которые пульт прочитал.',
+            'Вкладка предупреждает, когда пульт достиг предела числа сессий или его ответ оказался слишком большим. У замечаний тоже есть пределы, поэтому замечания о поздней сессии может не быть.'
           ]
         },
         {

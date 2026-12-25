@@ -46,8 +46,16 @@ async function settle() {
   for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
+const fileTexts = new Map();
+
+// Each file is read once for all cases: on a slow disk the reads alone can take most of the time of the run.
+function fileText(file) {
+  if (!fileTexts.has(file)) fileTexts.set(file, fs.readFileSync(file, 'utf8'));
+  return fileTexts.get(file);
+}
+
 function exampleState() {
-  return JSON.parse(fs.readFileSync(EXAMPLE_STATE, 'utf8'));
+  return JSON.parse(fileText(EXAMPLE_STATE));
 }
 
 // The text that the owner can see in `node`.
@@ -168,7 +176,7 @@ class Page {
       const source = script.getAttribute('src');
       assert(source.startsWith(STATIC_PREFIX), `a script from outside the page: ${source}`);
       const name = source.slice(STATIC_PREFIX.length);
-      vm.runInContext(fs.readFileSync(path.join(STATIC, name), 'utf8'), this.window, { filename: name });
+      vm.runInContext(fileText(path.join(STATIC, name)), this.window, { filename: name });
     }
     if (withProbe) {
       this.state.units.probe = { data: null, read_at: null, problem: null };
