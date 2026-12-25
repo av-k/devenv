@@ -61,9 +61,8 @@ It protects against the mistakes of an agent:
 
 It does not protect against these:
 
-- **Changes in the project.** The agent can change or delete everything in the project directory,
-  also `.git`. A Git hook or a script that it writes there runs with your rights when you use it on
-  the host.
+- **Changes in the project.** The agent can change or delete everything in it, also `.git`. A Git
+  hook or a script that it writes there runs with your rights when you use it on the host.
 - **Data that leaves.** An agent can send data to every host that you allow, for example to GitHub.
   It can also send data through DNS: port 53 is open to any address, past the allowlist.
 - **Secrets in the project.** The agent can read a token or a key file in the project directory.
@@ -119,8 +118,7 @@ ln -s "$PWD/devenv" ~/.local/bin/devenv
 
 If your shell does not find `devenv` after that, add `~/.local/bin` to your `PATH`.
 
-**3. Start an agent in your project.** The examples use a project in `~/projects/shop`. Use your
-own.
+**3. Start an agent in your project.** The examples use `~/projects/shop`. Use your own project.
 
 ```bash
 cd ~/projects/shop && devenv claude
@@ -309,9 +307,8 @@ These files and places belong to devenv:
 ## Network
 
 The network filter looks up the hosts of `allowlist.txt` when a session starts. It lets the session
-reach these addresses and rejects other connections. The list that comes with devenv has the hosts
-of the three agents, GitHub, and the package registries of npm, Yarn, Python, Go, Rust, Debian and
-Ubuntu.
+reach these addresses and rejects other connections. The default list has the hosts of the three
+agents, GitHub, and the package registries of npm, Yarn, Python, Go, Rust, Debian and Ubuntu.
 
 **Allow a host.** Write it on a line of its own in `allowlist.txt`, then start a new session. You
 do not need a build. This adds `reports.example.com`; run it in the clone:
@@ -385,14 +382,17 @@ file is enough.
 With several sessions, each question waits in its own terminal. The owner panel is one local web
 page with the questions of all sessions of one project directory.
 
+![The Questions tab of the owner panel, with a card and its options](media/panel-questions-en.png)
+
+Demo video, 78 seconds: [English](media/panel-demo-en.webm), [Russian](media/panel-demo-ru.webm).
+
 ```bash
 cd ~/projects/shop && devenv panel
 ```
 
-It prints an address such as `http://127.0.0.1:8377/#t=...`. Open it in your browser. Leave the
-panel running, and start your sessions in other terminals as usual. Ctrl-C stops the panel. Each
-start makes a new address. Each project directory has its own panel; give a second one another port
-with `--port 8378`.
+It prints an address such as `http://127.0.0.1:8377/#t=...`. Open it in your browser. Leave it
+running, and start your sessions in other terminals. Ctrl-C stops it. Each start makes a new
+address. Each project directory has its own panel; a second one needs another port: `--port 8378`.
 
 | Tab | What it shows |
 | --- | --- |
