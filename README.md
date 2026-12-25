@@ -586,6 +586,7 @@ Look for the first line that starts with `devenv:`. It usually names the cause.
 | Message, or its start | Likely cause | What to do |
 | --- | --- | --- |
 | `devenv: could not resolve:` and a host | The name is wrong, DNS failed, or the host has no IPv4 address. It is left out | Check the name, then start again |
+| `devenv: could not add address or range:` and entries | The filter cannot take the entry, mostly an IPv4 address or a CIDR block that is not valid. It is left out | Correct the entry, then start again |
 | "Connection refused" for a host | It is not on the allowlist, its address changed, or nothing listens there | Add it, or start the session again. See [Network](#network) |
 | No connection to a service on the host | Its port is not open, it listens on `127.0.0.1`, or a firewall of the host blocks it | See [Network](#network) |
 | The session cannot write files in the project | Your user id is not 1000 | See the [portability guide](guides/portability.md) |

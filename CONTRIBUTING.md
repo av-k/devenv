@@ -48,6 +48,7 @@ python3 tests/test_devenv_sessions.py
 | --- | --- |
 | `test_devenv_sessions.py`, `test_panel_launcher.py` | The launcher |
 | `test_session_start.py` | The start program in the image |
+| `test_firewall.py` | The network filter script |
 | `test_githooks.py` | The shared git hooks |
 | `test_gh_addon.py` | The gh wrapper, the push and the hook |
 | `test_owner_ask.py`, `test_panel_*.py` | The owner panel |

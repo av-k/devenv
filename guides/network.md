@@ -37,7 +37,12 @@ or the host can have IPv6 only. The start says so:
 devenv: could not resolve: example.invalid
 ```
 
-An IPv4 address or a CIDR block that is not valid is left out without a message.
+An entry of digits, dots and `/` that the filter cannot add is left out too: an IPv4 address or a
+CIDR block that is not valid, and `0.0.0.0/0`. The start names all of them in one line:
+
+```text
+devenv: could not add address or range: 300.1.1.1 10.0.0.0/40
+```
 
 When no entry of the list can be used, the session does not start:
 

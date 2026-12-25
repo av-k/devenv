@@ -158,15 +158,21 @@ ipset create "$SETNAME" hash:net
 
 resolved=0
 skipped=""
+refused=""
 
 while IFS= read -r line || [ -n "$line" ]; do
     host=$(printf '%s' "$line" | sed 's/#.*//' | tr -d '[:space:]')
     [ -z "$host" ] && continue
 
-    # A literal address or CIDR goes in as-is.
+    # A literal address or CIDR goes in as-is. -exist: a repeat is not a refusal.
+    # ipset also refuses what is valid and does not fit the set, such as 0.0.0.0/0.
     case "$host" in
         *[!0-9./]*) ;;
-        *) ipset add "$SETNAME" "$host" 2>/dev/null && resolved=$((resolved + 1))
+        *) if ipset -exist add "$SETNAME" "$host" 2>/dev/null; then
+               resolved=$((resolved + 1))
+           else
+               refused="$refused $host"
+           fi
            continue ;;
     esac
 
@@ -182,6 +188,10 @@ while IFS= read -r line || [ -n "$line" ]; do
         skipped="$skipped $host"
     fi
 done < "$ALLOWLIST"
+
+# Ahead of the check below, so that a list without one usable entry names them too.
+[ -n "$refused" ] && echo "devenv: could not add address or range:$refused" >&2
+[ -n "$skipped" ] && echo "devenv: could not resolve:$skipped" >&2
 
 if [ "$resolved" -eq 0 ]; then
     echo "devenv: allowlist resolved to nothing; refusing to apply an empty filter." >&2
@@ -202,7 +212,6 @@ iptables -A OUTPUT -m limit --limit 10/min -j LOG --log-prefix "devenv-deny: "
 iptables -A OUTPUT -j REJECT --reject-with icmp-port-unreachable
 
 echo "devenv: egress filter active ($resolved entries allowed)"
-[ -n "$skipped" ] && echo "devenv: could not resolve:$skipped" >&2
 if [ -n "$host_ports" ]; then
     echo "devenv: host access: $host_addr$(for port in $host_ports; do printf ' tcp/%s' "$port"; done)"
 fi
