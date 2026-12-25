@@ -225,8 +225,9 @@ fi
 # is reachable over IPv4, and a second path out is only a second thing to get
 # wrong.
 #
-# Only OUTPUT is touched, matching the IPv4 rules above. INPUT and FORWARD are
-# left alone so a dev server inside the container stays reachable over IPv6.
+# Only OUTPUT is touched, matching the IPv4 rules above. There is no rule for
+# replies here, so a connection that comes in over IPv6 from outside gets no
+# answer either: a dev server in the container is reached over IPv4.
 # ---------------------------------------------------------------------------
 
 # Is there a way out over IPv6 at all? Used only to decide how loudly to

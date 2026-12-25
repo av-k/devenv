@@ -22,11 +22,12 @@ Outgoing traffic is allowed to:
 - the ports of your machine that you opened with `--host-port`.
 
 Everything else is rejected. Outgoing IPv6 is closed completely, because the list is resolved to
-IPv4 addresses only. IPv6 `::1` and incoming IPv6 keep working, so a dev server in the container can
-be reached. To reach an outside host over IPv6 you have to edit `init-firewall.sh`. On a kernel
-without IPv6 this step is skipped. If the IPv6 rules cannot be set, it depends on the container.
-With a way out over IPv6, the session does not start. Without one, it starts with a warning, and
-IPv6 is not filtered.
+IPv4 addresses only. IPv6 `::1` keeps working. A connection that comes in over IPv6 from outside
+gets no answer, because the filter rejects the replies too. To reach an outside host over IPv6 you
+have to edit `init-firewall.sh`. On a kernel without IPv6 this step is skipped. If `ip6tables`
+cannot clear the IPv6 rules, it depends on the container. With a way out over IPv6, the session
+does not start. Without one, it starts with a warning, and IPv6 is not filtered. If the rules are
+cleared but a new one cannot be added, the session does not start.
 
 ## When a host does not resolve
 
@@ -84,10 +85,10 @@ with your own host name.
 
 ## The kernel log
 
-The filter also writes a log line for rejected packets, at most 10 a minute, with the prefix
-`devenv-deny:` (`devenv-deny6:` for IPv6). On the host, `dmesg` and `journalctl -k` show nothing by
-default, because the kernel drops the log of a container. To see it, switch this on for all
-containers of the machine:
+The filter also writes a log line for some rejected packets: about 10 a minute for IPv4 and 10 for
+IPv6, after a short first burst. The prefix is `devenv-deny:` (`devenv-deny6:` for IPv6). On the
+host, `dmesg` and `journalctl -k` show nothing by default, because the kernel drops the log of a
+container. To see it, switch this on for all containers of the machine:
 
 ```bash
 sudo sysctl -w net.netfilter.nf_log_all_netns=1
@@ -121,17 +122,17 @@ In the session the machine is `host.docker.internal`, for example
 `http://host.docker.internal:3000`. At the start the launcher prints the open ports.
 
 - A port is a number from 1 to 65535, without a leading zero.
-- The filter opens TCP to that port on the gateway address of the container, and nothing else. UDP
-  stays closed.
+- The filter opens TCP to that port on the gateway address of the container, and nothing else. It
+  opens no UDP port. Port 53 stays open for DNS, as to every address.
 - There is no setting in `.env.local`: you choose this for each session.
 - With `--open` there is no filter to open, and the launcher says so. `host.docker.internal` is
   still added.
 - Do not add the address of your machine to `allowlist.txt`. The list matches addresses, not ports,
   so it would open every service on your machine.
 
-The session does not start when it cannot find a safe address for your machine: no entry for
-`host.docker.internal`, two different addresses, or an address that is not private. The address
-comes from the `/etc/hosts` file of the container, never from DNS.
+With the filter on, the session does not start when it cannot find a safe address for your
+machine: no entry for `host.docker.internal`, two different addresses, or an address that is not
+private. The address comes from the `/etc/hosts` file of the container, never from DNS.
 
 ## The service has to listen where the container can reach it
 

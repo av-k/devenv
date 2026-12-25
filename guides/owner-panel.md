@@ -309,7 +309,7 @@ owner-ask wait q-20261224T120512Z-3fa9c1d2
 | 1 | A file could not be read or written |
 | 2 | The card was refused, `submit` cannot read its `FILE`, or the command line is wrong |
 | 3 | No panel for this card. Ask in the terminal |
-| 5 | No such card |
+| 5 | No such card. `wait` also ends with 5 when the card file cannot be read or is not valid |
 | 124 | No answer in time; the card stays open |
 | 130 | Interrupted |
 

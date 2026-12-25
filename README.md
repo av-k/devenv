@@ -7,8 +7,8 @@ machine. The more an agent may do, the more useful and the more dangerous it is.
 start directly can read your SSH keys, your cloud logins and every other file you own.
 
 With devenv, you start the agent in the directory of one project. It sees that directory and not the
-rest of your files. It has no root rights. Apart from DNS, it reaches only the hosts on a list that
-you control. When you close it, the container is gone. Your project and the login of the agent stay.
+rest of your files. It has no root rights. Apart from DNS, it reaches only the hosts and ports that
+you allow. When you close it, the container is gone. Your project and the login of the agent stay.
 
 ## Contents
 
@@ -35,7 +35,7 @@ you control. When you close it, the container is gone. Your project and the logi
 ## What it does
 
 - **Runs three agents, or any command**, with the project directory as `/app` in the container.
-- **Filters the network.** Apart from DNS, an agent reaches only the hosts in `allowlist.txt`.
+- **Filters the network.** Only DNS, `--host-port` ports and `allowlist.txt` hosts are reachable.
 - **Keeps your login.** Each agent has a Docker volume with its login and settings.
 - **Keeps versions fixed.** The agents belong to root, so they cannot update themselves.
 - **Shows the agents' questions in one place.** The [owner panel](#the-owner-panel) is a local web
@@ -52,7 +52,7 @@ It protects against the mistakes of an agent:
 
 - The agent cannot read or change your files outside the project directory.
 - The agent runs as the normal user `node`, without root rights. The image has no `sudo`.
-- Connections to hosts that are not on the allowlist are rejected, except DNS.
+- Connections to hosts that are not on the allowlist are rejected, except DNS and `--host-port`.
 - The agent has no SSH keys and no GitHub login, unless you give it one.
 
 > [!WARNING]
@@ -253,8 +253,8 @@ needs, so Codex asks you to approve the commands and then runs them without its 
 
 This has a price: it turns off Docker's seccomp filter for this session, so the session can use more
 functions of the kernel. The network filter stays on. The sandbox of Codex limits writes and
-network, not reads. Claude Code and Antigravity CLI do not sandbox their commands, so the option
-changes nothing for them.
+network, not reads. Claude Code and Antigravity CLI do not sandbox their commands, so they gain
+nothing from the option. The seccomp filter is still off for them.
 
 ## Settings
 
@@ -334,8 +334,8 @@ devenv --host-port 3000 --host-port 27017 claude
 ```
 
 In the session, the host has the name `host.docker.internal`, for example
-`http://host.docker.internal:3000`. Only these TCP ports are open. Do not put the address of the
-host in `allowlist.txt`: that would open every service on it.
+`http://host.docker.internal:3000`. Apart from DNS, only these TCP ports are open. Do not put the
+address of the host in `allowlist.txt`: that would open every service on it.
 
 A service that listens only on `127.0.0.1` cannot be reached. Start your own server with `0.0.0.0`;
 then your local network can reach it too. The [network guide](guides/network.md) shows a narrower
@@ -606,17 +606,18 @@ Look for the first line that starts with `devenv:`. It usually names the cause.
 | `owner-ask: this session has no owner panel; ask in the terminal.` | The session started with the panel off | Look at the first lines of the session |
 
 **Exit codes.** When devenv itself refuses, it ends with 1, and the message says why. It ends with 2
-when the host has no tool to lock the directory, or when the panel cannot start. A session ends with
-the code of `docker run`, which is normally the code of your command. Commands without a session,
-such as `--build`, end with the code of the step that failed.
+when the host has no tool to lock the directory, or when the panel server refuses to start, for
+example on a taken port. A session ends with the code of `docker run`, which is normally the code of
+your command. Commands without a session, such as `--build`, end with the code of the step that
+failed.
 
 ## Known limits
 
 - **DNS is open.** Port 53 (UDP and TCP) is open to any address, so data can leave past the
   allowlist. See [SECURITY.md](SECURITY.md).
 - **The allowlist is read once**, at the start of a session. See [Network](#network).
-- **Outgoing IPv6 is closed**, and `--host-port` opens TCP only. When the IPv6 rules cannot be set
-  and there is no way out over IPv6, a session starts with a warning.
+- **Outgoing IPv6 is closed**, and `--host-port` opens TCP only. When `ip6tables` cannot clear the
+  IPv6 rules and there is no way out over IPv6, a session starts with a warning.
 - **A session always has user id 1000.** `DEVENV_UID` does not help. See the
   [portability guide](guides/portability.md).
 - **Two installs can have different agent versions**, because a build takes the latest ones. You

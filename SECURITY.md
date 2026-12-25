@@ -25,10 +25,11 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
   agents.
 - **Root rights.** The container starts as root to set up the network filter, and then runs the
   command as the user `node`. The image has no `sudo`.
-- **The network.** The session reaches DNS and the addresses of the allowlist. Other connections are
-  rejected, with the exceptions below. If the filter cannot be applied, the session does not start.
-  One case is different: when the IPv6 rules cannot be set and the container has no way out over
-  IPv6, the session starts with a warning.
+- **The network.** The session reaches DNS, the addresses of the allowlist and the ports of your
+  machine that you open with `--host-port`. Other connections are rejected, with the exceptions
+  below. If the filter cannot be applied, the session does not start. One case is different: when
+  `ip6tables` cannot clear the IPv6 rules and the container has no way out over IPv6, the session
+  starts with a warning.
 - **The programs in the image.** The installed agents, the filter and the wrappers belong to root,
   so the session cannot change them. It can install and run other programs.
 - **The answers on the owner panel.** A session can read its answers and cannot write them, as long

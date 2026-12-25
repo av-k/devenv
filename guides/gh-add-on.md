@@ -81,8 +81,8 @@ that a session opens is a normal one, so a review that runs on new pull requests
   `-b`, `-F`, `-L`, `-s`, `-A`, `-c`, `-j`, `-w`, `-h`, and `-m` for `--merge`. Each is a word of
   its own. `-Rowner/repo` and grouped short flags are refused. So is a flag given twice, except
   `--attach`.
-- **Values.** No value may be empty. `--repo` is `OWNER/REPO`, numbers are digits, `--hostname` is
-  `github.com`.
+- **Values.** No value may be empty. `--repo` is `OWNER/REPO`, numbers are digits (at most 9 for
+  `gh pr merge`), `--hostname` is `github.com`.
 - **Files.** The file of `--body-file` and of each `--attach` must exist and, with links followed,
   lie inside `/app` and outside `/app/.secrets`, a folder of the project that the wrapper never
   takes a file from. `-` (standard input), pipes and devices are refused.

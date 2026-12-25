@@ -89,7 +89,7 @@ add_host=db.local:host-gateway
 - `shm_size` can stand once in a file. When several add-ons set it, the largest wins, and the
   launcher says which add-on set it.
 - `add_host` can stand many times. It names the host of your machine and opens no port: for that use
-  `--host-port`. An address is not accepted.
+  `--host-port`. You cannot give an address in place of `host-gateway`.
 - `run.conf` is not a list of docker flags. Only these two keys exist.
 
 The launcher reads the file as data and never runs it. An unknown key, a bad value, a line without

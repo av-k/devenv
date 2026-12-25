@@ -59,8 +59,8 @@ A hook of the repository under another name **does not run in a session**: `push
 ## Differences from plain git
 
 - A hook file without a `#!` line is run by bash. Git alone runs it with `/bin/sh`.
-- `git hook run` for a name in the list above answers 0 when the repository has no such hook. Git
-  alone answers 1.
+- When the repository has no such hook, `git hook run` for a name in the list above answers with
+  the exit code of your check. When no check runs, it answers 0. Git alone answers 1.
 - If a program rewrote `GIT_CONFIG_PARAMETERS` so that the entry of the image is not first, the hook
   of the repository is looked up without the `-c` options of the caller.
 
