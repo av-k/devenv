@@ -705,9 +705,11 @@ class SignalTest(RecorderTestCase):
         self.assertEqual((terminal.exit_code(), self.record()["exit"]), (-signal.SIGINT, 130))
 
     def test_should_record_131_after_ctrl_backslash(self):
-        # Not a bash, which ignores this signal itself.
+        # Not a bash, which ignores this signal itself. The command switches its own core off: else each run of this
+        # test hands a core to the program of `core_pattern`, where the system has one.
         terminal = Terminal(self, self.words(sys.executable, "-c", (
-            "import resource, time; resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); "
+            "import ctypes, resource, time; resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); "
+            "getattr(ctypes.CDLL(None), 'prctl', lambda *_: 0)(4, *[ctypes.c_ulong(0)] * 4); "
             "print('ready', flush=True); time.sleep(60)")))
         read_until(terminal.screen, b"ready")
         terminal.press(CTRL_BACKSLASH)
