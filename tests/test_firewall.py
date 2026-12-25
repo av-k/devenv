@@ -25,6 +25,7 @@ TIMEOUT_SECONDS = 20
 KNOWN_HOST, KNOWN_ADDRESS = "shop.example.com", "192.0.2.10"
 REFUSED = "devenv: could not add address or range:"
 NOTHING = "devenv: allowlist resolved to nothing; refusing to apply an empty filter."
+RESOLVER = "192.0.2.53"
 
 # Records each call. Like ipset with a hash:net set, `add` refuses what is no address or range, a range of all
 # addresses, and a repeat unless -exist stands before the command.
@@ -72,11 +73,31 @@ class FirewallTests(unittest.TestCase):
         for name in TEXT_TOOLS:
             os.symlink(shutil.which(name), self.programs / name)
 
-    def start(self, *lines):
+    def start(self, *lines, resolv_conf=f"nameserver {RESOLVER}\n"):
         allowlist = self.root / "allowlist.txt"
         allowlist.write_text("".join(f"{line}\n" for line in lines))
-        return subprocess.run([FIREWALL], env={"PATH": str(self.programs), "DEVENV_ALLOWLIST": str(allowlist)},
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        resolvers = self.root / "resolv.conf"
+        resolvers.write_text(resolv_conf)
+        environment = {"PATH": str(self.programs), "DEVENV_ALLOWLIST": str(allowlist),
+                       "DEVENV_RESOLV_CONF": str(resolvers)}
+        return subprocess.run([FIREWALL], env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=TIMEOUT_SECONDS)
+
+    def rules(self, resolvers=(RESOLVER,)):
+        """All iptables calls of a start without host ports, in their order."""
+        return [
+            ["-F", "OUTPUT"],
+            ["-A", "OUTPUT", "-o", "lo", "-j", "ACCEPT"],
+            *(["-A", "OUTPUT", "-d", address, "-p", protocol, "--dport", "53", "-j", "ACCEPT"]
+              for address in resolvers for protocol in ("udp", "tcp")),
+            ["-A", "OUTPUT", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
+            ["-A", "OUTPUT", "-m", "set", "--match-set", "devenv-allow", "dst", "-j", "ACCEPT"],
+            ["-A", "OUTPUT", "-m", "limit", "--limit", "10/min", "-j", "LOG", "--log-prefix", "devenv-deny: "],
+            ["-A", "OUTPUT", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"]]
+
+    def dns_rules(self):
+        """The iptables calls that name port 53."""
+        return [call for call in self.calls("iptables") if "53" in call]
 
     def calls(self, program):
         """The arguments of each call of one stand-in, in order."""
@@ -139,12 +160,38 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual(self.calls("iptables"), [
             ["-F", "OUTPUT"],
             ["-A", "OUTPUT", "-o", "lo", "-j", "ACCEPT"],
-            ["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"],
-            ["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"],
+            ["-A", "OUTPUT", "-d", RESOLVER, "-p", "udp", "--dport", "53", "-j", "ACCEPT"],
+            ["-A", "OUTPUT", "-d", RESOLVER, "-p", "tcp", "--dport", "53", "-j", "ACCEPT"],
             ["-A", "OUTPUT", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
             ["-A", "OUTPUT", "-m", "set", "--match-set", "devenv-allow", "dst", "-j", "ACCEPT"],
             ["-A", "OUTPUT", "-m", "limit", "--limit", "10/min", "-j", "LOG", "--log-prefix", "devenv-deny: "],
             ["-A", "OUTPUT", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"]])
+
+    def test_should_open_port_53_only_to_the_resolvers_of_the_container(self):
+        result = self.start("192.0.2.7", resolv_conf=(
+            "# made by the container tool\nsearch example.com\nnameserver 192.0.2.53\n"
+            "nameserver 2001:db8::53\nnameserver 198.51.100.53 # second\nnameserver 192.0.2.53\n"
+            "options ndots:1\nsortlist 203.0.113.9\nnameserver 127.0.0.11"))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.dns_rules(), [
+            ["-A", "OUTPUT", "-d", address, "-p", protocol, "--dport", "53", "-j", "ACCEPT"]
+            for address in ("192.0.2.53", "198.51.100.53", "127.0.0.11") for protocol in ("udp", "tcp")])
+        self.assertIn("devenv: DNS: 192.0.2.53 198.51.100.53 127.0.0.11\n", result.stdout)
+
+    def test_should_leave_out_a_resolver_that_is_no_plain_ipv4_address(self):
+        result = self.start("192.0.2.7", resolv_conf=(
+            "nameserver 192.0.2.053\nnameserver 192.0.2\nnameserver 192.0.2.53/0\nnameserver 0.0.0.0/0\n"
+            "nameserver -j\nnameserver\nnameserver 192.0.2.256\n nameserver 198.51.100.53\n"))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.calls("iptables"), self.rules(resolvers=("198.51.100.53",)))
+
+    def test_should_open_no_address_for_dns_without_a_resolver_and_say_so(self):
+        for resolv_conf in ("", "nameserver 2001:db8::53\n"):
+            with self.subTest(resolv_conf=resolv_conf):
+                result = self.start("192.0.2.7", resolv_conf=resolv_conf)
+                self.assertEqual((result.returncode, self.calls("iptables")), (0, self.rules(resolvers=())))
+                self.assertIn("devenv: no IPv4 resolver in ", result.stderr)
+                (self.root / "calls").unlink()
 
 
 if __name__ == "__main__":

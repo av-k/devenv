@@ -40,7 +40,8 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
 
 - **The project directory.** The session can change or delete everything in it. It can write a Git
   hook, a script or a build file that runs with your rights when you use it on the host.
-- **DNS.** Port 53 (UDP and TCP) is open to any address. A program can send data out this way, past
+- **DNS.** The rule for DNS opens port 53 (UDP and TCP) only to the resolvers of the container.
+  They pass on a question for any name, so a program can send data out in such questions, past
   the allowlist.
 - **Data for an allowed host.** An allowlist with GitHub does not stop an agent that sends your code
   to another repository on GitHub.

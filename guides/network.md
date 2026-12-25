@@ -16,7 +16,8 @@ no new build: start a new session.
 Outgoing traffic is allowed to:
 
 - `localhost` of the container;
-- port 53 (UDP and TCP) of **any** address, for DNS;
+- port 53 (UDP and TCP) of the resolvers of the container, for DNS: the IPv4 addresses after
+  `nameserver` in its `/etc/resolv.conf` at the start. The start prints them as `devenv: DNS:`;
 - answers to connections that the session opened;
 - the addresses of the allowlist;
 - the ports of your machine that you opened with `--host-port`.
@@ -123,7 +124,7 @@ In the session the machine is `host.docker.internal`, for example
 
 - A port is a number from 1 to 65535, without a leading zero.
 - The filter opens TCP to that port on the gateway address of the container, and nothing else. It
-  opens no UDP port. Port 53 stays open for DNS, as to every address.
+  opens no UDP port. Port 53 of the resolvers stays open for DNS.
 - There is no setting in `.env.local`: you choose this for each session.
 - With `--open` there is no filter to open, and the launcher says so. `host.docker.internal` is
   still added.

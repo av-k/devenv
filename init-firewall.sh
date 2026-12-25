@@ -10,6 +10,8 @@ set -eu
 
 ALLOWLIST="${DEVENV_ALLOWLIST:-/etc/devenv/allowlist.txt}"
 SETNAME="devenv-allow"
+# The resolvers of this container. Another file is for the tests.
+RESOLV_CONF="${DEVENV_RESOLV_CONF:-/etc/resolv.conf}"
 
 # What arrived at the mount point decides the message. A directory here means
 # the launcher was handed a directory as the mount source, and saying so beats
@@ -71,10 +73,10 @@ bad_host_ports() {
     exit 1
 }
 
-# True for a dotted-quad IPv4 address in 10/8, 172.16/12 or 192.168/16. Strict
-# about the form as well: a leading zero makes an octet octal to inet_aton, so
-# 172.017.0.1 is not the address it looks like and is refused outright.
-is_private_ipv4() {
+# True for a dotted-quad IPv4 address. Strict about the form: a leading zero
+# makes an octet octal to inet_aton, so 172.017.0.1 is not the address it
+# looks like and is refused outright.
+is_ipv4() {
     case "$1" in
         *[!0-9.]*|.*|*.|*..*) return 1 ;;
     esac
@@ -90,6 +92,15 @@ is_private_ipv4() {
         esac
         [ ${#octet} -le 3 ] && [ "$octet" -le 255 ] || return 1
     done
+}
+
+# True for such an address in 10/8, 172.16/12 or 192.168/16.
+is_private_ipv4() {
+    is_ipv4 "$1" || return 1
+    old_ifs=$IFS
+    IFS=.
+    set -- $1
+    IFS=$old_ifs
     case "$1" in
         10)  return 0 ;;
         172) [ "$2" -ge 16 ] && [ "$2" -le 31 ] ;;
@@ -152,6 +163,20 @@ if [ -n "${DEVENV_HOST_PORTS:-}" ]; then
     fi
 fi
 
+# DNS goes only to the resolvers that this container has now. An entry that
+# is no IPv4 address is left out: IPv6 out is closed further down.
+resolvers=""
+if [ -f "$RESOLV_CONF" ] && [ -r "$RESOLV_CONF" ]; then
+    while read -r key value _ || [ -n "$key" ]; do
+        [ "$key" = "nameserver" ] || continue
+        is_ipv4 "$value" || continue
+        case " $resolvers " in
+            *" $value "*) ;;
+            *) resolvers="${resolvers:+$resolvers }$value" ;;
+        esac
+    done < "$RESOLV_CONF"
+fi
+
 iptables -F OUTPUT
 ipset destroy "$SETNAME" 2>/dev/null || true
 ipset create "$SETNAME" hash:net
@@ -198,10 +223,14 @@ if [ "$resolved" -eq 0 ]; then
     exit 1
 fi
 
-# Loopback, DNS, and replies to connections this container opened.
+# Loopback, DNS to the resolvers, and replies to connections this container
+# opened. Port 53 of any other address is closed: it would be a way out past
+# the allowlist for any data, not only for names.
 iptables -A OUTPUT -o lo -j ACCEPT
-iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
-iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+for resolver in $resolvers; do
+    iptables -A OUTPUT -d "$resolver" -p udp --dport 53 -j ACCEPT
+    iptables -A OUTPUT -d "$resolver" -p tcp --dport 53 -j ACCEPT
+done
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 
 iptables -A OUTPUT -m set --match-set "$SETNAME" dst -j ACCEPT
@@ -212,6 +241,11 @@ iptables -A OUTPUT -m limit --limit 10/min -j LOG --log-prefix "devenv-deny: "
 iptables -A OUTPUT -j REJECT --reject-with icmp-port-unreachable
 
 echo "devenv: egress filter active ($resolved entries allowed)"
+if [ -n "$resolvers" ]; then
+    echo "devenv: DNS: $resolvers"
+else
+    echo "devenv: no IPv4 resolver in $RESOLV_CONF; no address is open for DNS." >&2
+fi
 if [ -n "$host_ports" ]; then
     echo "devenv: host access: $host_addr$(for port in $host_ports; do printf ' tcp/%s' "$port"; done)"
 fi

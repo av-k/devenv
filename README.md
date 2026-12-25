@@ -64,7 +64,7 @@ It does not protect against these:
 - **Changes in the project.** The agent can change or delete everything in it, also `.git`. A Git
   hook or a script that it writes there runs with your rights when you use it on the host.
 - **Data that leaves.** An agent can send data to every host that you allow, for example to GitHub.
-  It can also send data through DNS: port 53 is open to any address, past the allowlist.
+  It can also send data through DNS: the resolvers pass on a question for any name.
 - **Secrets in the project.** The agent can read a token or a key file in the project directory.
 - **The login and settings of an agent.** A session can read and change them, and all your projects
   share them.
@@ -613,8 +613,8 @@ failed.
 
 ## Known limits
 
-- **DNS is open.** Port 53 (UDP and TCP) is open to any address, so data can leave past the
-  allowlist. See [SECURITY.md](SECURITY.md).
+- **DNS can carry data.** The rule for DNS opens port 53 only to the resolvers of the container,
+  but a question for any name passes them, past the allowlist. See [SECURITY.md](SECURITY.md).
 - **The allowlist is read once**, at the start of a session. See [Network](#network).
 - **Outgoing IPv6 is closed**, and `--host-port` opens TCP only. When `ip6tables` cannot clear the
   IPv6 rules and there is no way out over IPv6, a session starts with a warning.
