@@ -3,14 +3,16 @@ one file outside its own folder, has a module of its own.
 
 `Panel` works on the panel's own folder of one workspace, <state>/<slug>. In it a session can write only below
 `sessions/<start>/requests`: everything there is read through `safe_read` and checked by `cards`, and nothing is
-ever written there.
+ever written there. `clear` moves the folder of the cards away as a whole.
 """
 
 import contextlib
 import datetime
 import os
 import re
+import secrets
 import shlex
+import sys
 import unicodedata
 
 from devenv_panel import addons, cards, host_runs, reports, safe_read
@@ -41,6 +43,18 @@ MAX_SESSION_VALUE_CHARS = 300
 # The records of host runs that one state object reads, over all sessions: those of the recent cards first, so at least
 # 150 are left for the open cards.
 MAX_RUNS_READ = 200
+
+# In the answers of a session: the owner's permission for the hook of the gh add-on, which reads it at each call.
+GH_PERMISSION_FILE = "gh-auto.json"
+GH_PERMISSION = {"format": 1}
+# The agents of the `session` file in whose sessions Claude Code can run. "shell" is a start without an agent: the
+# owner starts Claude Code in it by hand.
+AGENTS_WITH_CLAUDE = {"claude", "shell"}
+
+# In the owner's part of the state folder, which no session has as a mount. The panel never reads it.
+CLEARED_CARDS_FOLDER = "cleared-cards"
+
+LOCK_FILE = "alive.lock"
 
 # What is looked through for the temporary name that a stopped write can leave.
 MAX_ANSWER_NAMES = 1000
@@ -248,6 +262,38 @@ class Panel:
             write_replacing(settings, "addons.json", _switches_file(switches, described))
         self._units.make_due()
 
+    def set_gh_auto(self, request):
+        """Lets the Claude conversations of one session run the allowed `gh` calls without a question, or takes that
+        back, also from a session that is lost: its container can live on. Raises RequestRefused."""
+        if (set(request) != {"start", "on"} or not _fits(request["start"], START_PATTERN)
+                or type(request["on"]) is not bool):
+            raise RequestRefused("bad-request")
+        with self._opened() as folder, _opened_start(folder, request["start"], "no-such-session") as start:
+            if request["on"]:
+                _give_gh_permission(start)
+            else:
+                _take_gh_permission(start)
+        self._units.make_due()
+
+    def clear(self, request):
+        """Takes the cards of lost sessions off the panel and their permission for `gh` back. The folders of the
+        cards go to an archive of the owner. Returns the starts that were not cleared, each with its error code. Raises
+        RequestRefused."""
+        starts = request.get("starts")
+        if (set(request) != {"starts"} or not isinstance(starts, list) or not 1 <= len(starts) <= MAX_SESSIONS_SHOWN
+                or not all(_fits(name, START_PATTERN) for name in starts)):
+            raise RequestRefused("bad-request")
+        not_cleared = []
+        moment = self._now().strftime(cards.ID_TIME_FORMAT)
+        with self._opened() as folder:
+            for name in dict.fromkeys(starts):
+                try:
+                    _clear_start(folder, name, f"{name}.{moment}.{secrets.token_hex(4)}")
+                except RequestRefused as refusal:
+                    not_cleared.append({"start": name, "error": refusal.code})
+        self._units.make_due()
+        return {"not_cleared": not_cleared}
+
     def _digest_of_switch(self, switch_id):
         with self._opened_workspace() as workspace:
             digest = workspace is not None and addons.switch_digest(workspace, switch_id)
@@ -434,13 +480,21 @@ class _Start:
         self.role = values.get("role", "")
         self.started = values.get("started", "")
         self.connected = connected
+        # Whether the owner's permission for `gh` is there; None for a session without that switch.
+        self.gh_auto = None
         self.cards = []
         self.recent = []
         self.notices = _Notices(name)
 
+    @property
+    def is_shown(self):
+        """A permission of a lost session stays in view: its container can live on."""
+        return bool(self.connected or self.cards or self.gh_auto)
+
     def session_entry(self):
         return {"start": self.name, "name": self.session, "agent": self.agent, "role": self.role,
-                "started": self.started, "connected": self.connected, "open_cards": len(self.cards)}
+                "started": self.started, "connected": self.connected, "open_cards": len(self.cards),
+                "gh_auto": self.gh_auto}
 
 
 def _read_start(sessions, name, panel_notices):
@@ -458,21 +512,23 @@ def _read_start(sessions, name, panel_notices):
             panel_notices.append(notice("session", name, "session", refusal.problem))
             return None
         start = _Start(name, values, _is_connected(folder))
+        if _has_gh_switch(values):
+            start.gh_auto = _has_gh_permission(folder)
         with _requests_of(folder, start.notices) as requests:
             if requests is not None:
                 start.cards = [(card, digest, _answer_state(folder, card, digest, start.notices))
                                for card, digest in _read_cards(requests, start.notices)]
-                if start.connected or start.cards:
+                if start.is_shown:
                     start.recent = _read_recent(requests, start)
         return start
 
 
 def _shown_starts(starts, notices):
-    """The sessions of the page, connected ones first, then by start. Over the bound, the connected ones and then
-    the newest starts stay."""
-    listed = [start for start in starts if start.connected or start.cards]
+    """The sessions of the page, connected ones first, then by start. Over the bound, the connected ones, then those
+    with a permission for `gh` and then the newest starts stay."""
+    listed = [start for start in starts if start.is_shown]
     if len(listed) > MAX_SESSIONS_SHOWN:
-        listed = sorted(listed, key=lambda start: (start.connected, start.started), reverse=True)
+        listed = sorted(listed, key=lambda start: (start.connected, start.gh_auto is True, start.started), reverse=True)
         listed = listed[:MAX_SESSIONS_SHOWN]
         too_many = notice("session", "", "sessions", "too-many")
         if too_many not in notices:
@@ -544,7 +600,63 @@ def _read_session_values(folder):
 
 def _is_connected(start):
     """The launcher holds a lock on this file as long as the docker client of the session lives."""
-    return is_locked(start, "alive.lock")
+    return is_locked(start, LOCK_FILE)
+
+
+def _has_gh_switch(values):
+    """Whether the hook of the gh add-on can run in this session and knows the permission file."""
+    return values.get("agent") in AGENTS_WITH_CLAUDE and values.get("gh_auto") == "1"
+
+
+def _has_gh_permission(start):
+    """Also true for a file that the hook would not take: "off" removes it."""
+    try:
+        with opened(safe_read.open_subfolder(start, "answers")) as answers:
+            os.stat(GH_PERMISSION_FILE, dir_fd=answers, follow_symlinks=False)
+    except (FileNotFoundError, safe_read.Refused):
+        return False
+    return True
+
+
+def _give_gh_permission(start):
+    if not _has_gh_switch(_read_session_values(start)):
+        raise RequestRefused("no-gh-switch")
+    if not _is_connected(start):
+        raise RequestRefused("session-not-connected")
+    with opened(safe_read.open_subfolder(start, "answers")) as answers:
+        write_replacing(answers, GH_PERMISSION_FILE, GH_PERMISSION)
+
+
+def _take_gh_permission(start):
+    with contextlib.suppress(FileNotFoundError), opened(safe_read.open_subfolder(start, "answers")) as answers:
+        os.unlink(GH_PERMISSION_FILE, dir_fd=answers)
+
+
+def _clear_start(folder, name, archive_name):
+    with _opened_start(folder, name, "no-such-session") as start:
+        # In doubt it counts as connected here.
+        if is_locked(start, LOCK_FILE, if_unknown=True):
+            raise RequestRefused("session-connected")
+        try:
+            # First, so that it is gone also when the cards cannot be moved.
+            _take_gh_permission(start)
+            _archive_cards(folder, start, archive_name)
+        except (OSError, safe_read.Refused) as error:
+            print(f"devenv panel: the cards of {name} are not cleared: {getattr(error, 'strerror', None) or error}",
+                  file=sys.stderr, flush=True)
+            raise RequestRefused("not-cleared") from None
+
+
+def _archive_cards(folder, start, archive_name):
+    """Moves the whole folder `cards` by one rename. The container of a lost session can still write there: a link in
+    the place of the folder is moved as it is, and nothing is followed."""
+    try:
+        requests = safe_read.open_subfolder(start, "requests")
+    except (FileNotFoundError, safe_read.Refused):
+        return  # The panel shows no card of such a session.
+    with opened(requests), own_subfolder(folder, "owner") as owner, \
+            own_subfolder(owner, CLEARED_CARDS_FOLDER) as archive, contextlib.suppress(FileNotFoundError):
+        os.rename("cards", archive_name, src_dir_fd=requests, dst_dir_fd=archive)
 
 
 @contextlib.contextmanager
@@ -708,18 +820,19 @@ def _checked_request(request, needed, optional=()):
 
 
 @contextlib.contextmanager
-def _opened_start(folder, name):
-    """A start folder that the panel lists: it is in `sessions` and has a `session` file."""
+def _opened_start(folder, name, code="no-such-card"):
+    """A start folder that the panel lists: it is in `sessions` and has a `session` file. `code` is the error code
+    when there is none."""
     try:
         with opened(safe_read.open_subfolder(folder, "sessions")) as sessions:
             start = safe_read.open_subfolder(sessions, name)
     except (FileNotFoundError, safe_read.Refused):
-        raise RequestRefused("no-such-card") from None
+        raise RequestRefused(code) from None
     with opened(start):
         try:
             _read_session_values(start)
         except (FileNotFoundError, safe_read.Refused):
-            raise RequestRefused("no-such-card") from None
+            raise RequestRefused(code) from None
         yield start
 
 

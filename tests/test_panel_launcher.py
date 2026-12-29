@@ -24,6 +24,11 @@ def docker_stub(args):
     record = Path(os.environ["TEST_DOCKER_RECORD"])
     with (record / "calls").open("a") as calls:
         calls.write(json.dumps(args) + "\n")
+    if args[:3] == ["image", "inspect", "--format"]:
+        if os.environ.get("TEST_DOCKER_MODE") == "no-labels":
+            return 1
+        print(label_of_image(args[4], *re.findall(r'"(.+)"', args[3])) or "<no value>")
+        return 0
     if args[0] in ("version", "ps") or args[:2] == ["image", "inspect"]:
         return 0
     if args[:2] == ["container", "inspect"]:
@@ -36,6 +41,17 @@ def docker_stub(args):
         print("running", flush=True)
         sys.stdin.readline()
     return 125 if mode == "fail" else 0
+
+
+def label_of_image(image, label):
+    """As docker gives it: an image has its own labels and those of the image below it, and the launcher puts the
+    names of the add-ons into the tag."""
+    for name in reversed(image.split("_")[1:]):
+        text = (REPO / "addons" / name / "Dockerfile").read_text()
+        found = re.search(rf'^LABEL {re.escape(label)}="(.*)"$', text, re.MULTILINE)
+        if found:
+            return found[1]
+    return ""
 
 
 def locked(path):
@@ -213,6 +229,20 @@ class SessionStartTests(LauncherCase):
             "format": "1", "start": start.name, "name": name, "agent": "codex",
             "role": "review checkout", "workdir": str(self.workdir), "image": "devenv:test",
         })
+
+    def test_should_say_that_the_image_knows_the_switch_for_gh(self):
+        shutil.copytree(REPO / "addons", self.repo / "addons")
+        for addons, expected in ((("gh",), "1"), (("playwright", "gh"), "1"), (("playwright",), None), ((), None)):
+            with self.subTest(addons=addons):
+                _, run = self.launch(*(word for name in addons for word in ("--with", name)), "claude")
+                lines = self.session_file(self.start_folder(run))
+                self.assertEqual([key for key, _ in lines], SESSION_KEYS + (["gh_auto"] if expected else []))
+                self.assertEqual(dict(lines).get("gh_auto"), expected)
+
+    def test_should_start_without_the_switch_for_gh_when_docker_does_not_tell_the_label(self):
+        shutil.copytree(REPO / "addons", self.repo / "addons")
+        _, run = self.launch("--with", "gh", "claude", mode="no-labels")
+        self.assertEqual([key for key, _ in self.session_file(self.start_folder(run))], SESSION_KEYS)
 
     def test_should_record_each_kind_of_agent(self):
         for command, agent in ((("claude",), "claude"), (("agy",), "agy"),

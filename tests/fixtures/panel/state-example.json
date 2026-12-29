@@ -15,7 +15,8 @@
       "role": "",
       "started": "2026-12-24T12:03:01Z",
       "connected": true,
-      "open_cards": 4
+      "open_cards": 4,
+      "gh_auto": false
     },
     {
       "start": "devenv-shop-1a2b3c4d-codex-1.20261224T121005Z.04be7719",
@@ -24,7 +25,8 @@
       "role": "review checkout",
       "started": "2026-12-24T12:10:05Z",
       "connected": true,
-      "open_cards": 3
+      "open_cards": 3,
+      "gh_auto": null
     },
     {
       "start": "devenv-shop-1a2b3c4d-agy-1.20261224T110000Z.c0ffee01",
@@ -33,7 +35,8 @@
       "role": "",
       "started": "2026-12-24T11:00:00Z",
       "connected": false,
-      "open_cards": 1
+      "open_cards": 1,
+      "gh_auto": null
     }
   ],
   "cards": [

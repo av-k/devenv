@@ -736,7 +736,7 @@ panel_discard() {
 # handles its own failure: the caller's `||` switches `set -e` off in here, and
 # the panel must never keep a session from starting.
 setup_panel() {
-    local root workspace sessions settings folder dir stamp started hex tries=0
+    local root workspace sessions settings folder dir stamp started hex gh_auto="" tries=0
     if ! root="$(panel_state_root)"; then
         panel_off "state folder check: neither DEVENV_PANEL_STATE nor HOME is set."
         return 1
@@ -818,15 +818,20 @@ setup_panel() {
         return 1
     fi
 
+    # Only an image whose hook knows the panel's switch for `gh` has this label.
+    if [ "$(image_label "${SESSION_IMAGE}" devenv.gh-auto)" = "1" ]; then
+        gh_auto=$'gh_auto=1\n'
+    fi
+
     # The panel reads only folders that have this file, so it is renamed into
     # place after the lock is taken.
     started="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:9:2}:${stamp:11:2}:${stamp:13:2}Z"
     if ! (
         umask 077
-        printf 'format=1\nstart=%s\nname=%s\nagent=%s\nrole=%s\nworkdir=%s\nimage=%s\nstarted=%s\n' \
+        printf 'format=1\nstart=%s\nname=%s\nagent=%s\nrole=%s\nworkdir=%s\nimage=%s\nstarted=%s\n%s' \
             "$(panel_value "${dir##*/}")" "$(panel_value "${SESSION_NAME}")" "${AGENT}" \
             "$(panel_value "${ROLE:0:${PANEL_ROLE_CHARS}}")" "$(panel_value "${WORKDIR}")" \
-            "$(panel_value "${SESSION_IMAGE}")" "${started}" > "${dir}/session.tmp" &&
+            "$(panel_value "${SESSION_IMAGE}")" "${started}" "${gh_auto}" > "${dir}/session.tmp" &&
             mv -f -- "${dir}/session.tmp" "${dir}/session"
     ) 2>/dev/null; then
         exec 8<&-

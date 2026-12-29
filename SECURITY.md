@@ -37,7 +37,8 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
   Another program of your user can write the file without the panel anyway.
 - **The answers on the owner panel.** A session can read its answers and cannot write them, as long
   as the project directory and the state folder do not lie in one another. The page listens on
-  `127.0.0.1` only and needs the key in its address.
+  `127.0.0.1` only and needs the key in its address. The same holds for the permission of the switch
+  **GitHub without questions**.
 
 ## What it does not protect
 
@@ -53,13 +54,19 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
 - **The login and settings of an agent.** Everything in a session can read and change them, and all
   your projects share them. So a session can change how the agent works in later sessions, also in
   other projects.
+- **What goes to GitHub without a question.** The switch **GitHub without questions** on the owner
+  panel lifts the question of Claude Code before a push of a task branch, a pull request or a
+  comment, and before a merge where you wrote a merge file. It is off at the start of each session.
+  While it is on, a text that the agent reads can lead it to publish something, and you see it only
+  later. The key in the address of the page is enough to turn it on.
 - **Tokens in a session.** Everything in a session can read and copy a token that you hand to it.
 - **Holes in Docker or in the kernel.** The container shares the kernel of the host.
 - **A session in the wrong directory.** In your home directory, the session has your keys. In the
   clone that you run devenv from, or in a directory that holds it, the session can change the
   launcher or `.env.local`, and they run on your machine at the next start. When the project
   directory holds the state folder of the panel, the session can write the answers of all other
-  sessions. When it holds the allowlist, the session can open the network for every later session.
+  sessions, and give them the permission for GitHub. When it holds the allowlist, the session can
+  open the network for every later session.
 - **Other programs of your user on the host.** They can read and change the state folder and the
   allowlist.
 
@@ -76,6 +83,7 @@ agent that wants to can get round it.
 | Read-only allowlist | Boundary, if the allowlist does not lie in the project directory of a session |
 | Read-only answers and settings of the owner panel | Boundary, if the project directory and the state folder do not lie in one another |
 | "An answer is not a permission" on the owner panel | Barrier: the agent is told so, nothing enforces it |
+| Question of Claude Code before a `gh` call, which **GitHub without questions** lifts | Barrier: the token can be used without it |
 | Shared Git hooks and project checks | Barrier: one Git option turns them off |
 | Name of the agent in commits | Barrier: a session can set any name |
 | Permission for the start program | Boundary, if the project directory and the state folder do not lie in one another. The program itself is not protected: every session can change it |
@@ -95,6 +103,7 @@ These are known and wanted, or known and not solved. Please do not report them a
   on the host can do that.
 - The start program runs code that a session could change. That is why it is off until you allow it.
 - Merges by a session after you wrote a merge file. See the [gh guide](guides/gh-add-on.md).
+- Calls without a question after you turned on **GitHub without questions**, or wrote a marker.
 
 A way to break a guard that the table calls a boundary is a security problem. So is a host that the
 filter lets through although nothing above explains it. Please report both.

@@ -4,7 +4,7 @@
     python3 tests/panel_page_stub.py [--port N] [--lang ru] [--error CODE] [--left-out N]
 
 It serves the page's files with the headers of the real server, answers GET /api/state with
-tests/fixtures/panel/state-example.json and applies the three writes in memory. The allowlist is a real one, in a
+tests/fixtures/panel/state-example.json and applies the writes in memory. The allowlist is a real one, in a
 folder that goes away at the end. With --error the next write gets that error code of the API. --left-out says that
 the Conveyor left N items out. Every write is printed with its body.
 """
@@ -40,7 +40,7 @@ SECURITY_HEADERS = {
 }
 TOKEN_HEADER = "X-Devenv-Panel-Token"
 ERROR_STATUS = {"bad-request": 400, "forbidden": 403, "no-such-card": 404, "no-such-switch": 404,
-                "description-changed": 404,
+                "no-such-session": 404, "description-changed": 404, "no-gh-switch": 409,
                 "card-changed": 409, "already-answered": 409, "not-answerable": 409, "session-not-connected": 409,
                 **{code: STATUS_BY_CODE[code] for code in ERROR_CODES}}
 MAX_BODY_BYTES = 16 * 1024
@@ -107,7 +107,28 @@ def apply_switch(state, body):
         state["switches"][switch_id] = on
 
 
-WRITES = {"/api/answer": apply_answer, "/api/later": apply_later, "/api/switch": apply_switch}
+def apply_gh_auto(state, body):
+    session = next((session for session in state["sessions"] if session["start"] == body.get("start")), None)
+    if session is None:
+        raise ApiError("no-such-session")
+    if body.get("on") and session["gh_auto"] is None:
+        raise ApiError("no-gh-switch")
+    if body.get("on") and not session["connected"]:
+        raise ApiError("session-not-connected")
+    session["gh_auto"] = bool(body.get("on"))
+
+
+def apply_clear(state, body):
+    connected = [session["start"] for session in state["sessions"] if session["connected"]]
+    cleared = set(body.get("starts", ())) - set(connected)
+    for key in ("sessions", "cards"):
+        state[key] = [entry for entry in state[key] if entry["start"] not in cleared]
+    return {"not_cleared": [{"start": start, "error": "session-connected"} for start in body.get("starts", ())
+                            if start in connected]}
+
+
+WRITES = {"/api/answer": apply_answer, "/api/later": apply_later, "/api/switch": apply_switch,
+          "/api/gh-auto": apply_gh_auto, "/api/clear": apply_clear}
 
 
 class StubHandler(http.server.BaseHTTPRequestHandler):

@@ -75,7 +75,8 @@ devenvPanel.ui = (() => {
     if (node.textContent !== text) node.textContent = text;
   }
 
-  // Rebuilds the children only when what they show or the language has changed, and keeps the focus and the caret.
+  // Rebuilds the children only when what they show or the language has changed, and keeps the focus and the caret. A
+  // node can name in `data-focus-next` the key of the node that gets the focus when it is gone itself.
   // A build that throws counts as not done: the next call tries again.
   function renderWhenChanged(container, signature, build) {
     const next = JSON.stringify([devenvPanel.texts.language(), signature]);
@@ -93,12 +94,13 @@ devenvPanel.ui = (() => {
   function rememberFocus(container) {
     const node = document.activeElement;
     if (!node || !container.contains(node) || !node.dataset.focusKey) return null;
-    return { key: node.dataset.focusKey, start: node.selectionStart, end: node.selectionEnd };
+    const { focusKey: key, focusNext: next } = node.dataset;
+    return { key, next, start: node.selectionStart, end: node.selectionEnd };
   }
 
   function restoreFocus(container, focus) {
     if (!focus) return;
-    const node = nodeByFocusKey(container, focus.key);
+    const node = nodeByFocusKey(container, focus.key) || nodeByFocusKey(container, focus.next);
     if (!node) return;
     node.focus({ preventScroll: true });
     if (node.tagName === 'INPUT') node.setSelectionRange(focus.start, focus.end);

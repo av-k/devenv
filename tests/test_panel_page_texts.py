@@ -4,6 +4,7 @@ the same texts, the scripts and index.html ask only for texts that are there, a 
 of its own in static/units/) keeps to its own place, and nothing goes around the content policy. What the page does in
 a browser has no test here."""
 
+import inspect
 import json
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import allowlist, board, cards, safe_read  # noqa: E402
+from devenv_panel import allowlist, board, cards, safe_read, state  # noqa: E402
 
 STATIC = REPOSITORY / "panel" / "devenv_panel" / "static"
 UNITS = sorted(path.stem for path in (STATIC / "units").glob("*.js"))
@@ -285,6 +286,14 @@ class PageTextsTest(unittest.TestCase):
             for text in (texts["allowlistReasons"]["too-large"], texts["allowlistErrors"]["allowlist-too-large"]):
                 self.assertIn(f" {allowlist.MAX_FILE_BYTES // 1024} ", text, language)
             self.assertIn(str(allowlist.KEPT_COPIES), texts["allowlistCopies"], language)
+
+    def test_should_have_a_text_for_every_refusal_of_a_write_of_the_activity_tab(self):
+        writes = (state.Panel.set_gh_auto, state.Panel.clear, state._give_gh_permission, state._clear_start)
+        codes = {code for write in writes for code in re.findall(r'"([a-z]+(?:-[a-z]+)+)"', inspect.getsource(write))}
+        self.assertLessEqual({"bad-request", "no-such-session", "not-cleared"}, codes)
+        for language, texts in self.units["activity"][0].items():
+            known = {*texts["writeErrors"], *self.english["errors"]}
+            self.assertEqual({*codes, "no-answer", "busy"} - known, set(), language)
 
     def test_should_link_only_to_parts_that_are_there(self):
         scripts = self.script + "".join(script for _, script in self.units.values())

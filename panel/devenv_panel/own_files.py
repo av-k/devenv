@@ -77,19 +77,20 @@ def _take_rights(descriptor, like):
         raise PermissionError("the new file cannot get the rights of the old one")
 
 
-def is_locked(folder, name):
-    """Whether another process holds the lock on this file. False also when the file cannot be opened."""
+def is_locked(folder, name, if_unknown=False):
+    """Whether another process holds the lock on this file; `if_unknown` when nobody can say, as for a file that
+    cannot be opened."""
     try:
         lock = os.open(name, safe_read.FILE_FLAGS, dir_fd=folder)
     except OSError:
-        return False
+        return if_unknown
     try:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
     except OSError:
-        return False
+        return if_unknown
     finally:
         # Gives back the lock of a holder that is gone.
         os.close(lock)

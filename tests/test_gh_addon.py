@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -221,10 +222,21 @@ class AutoApproveHookTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.marker = Path(folder.name) / "gh-auto"
-        for name, value in (("MARKER_PATH", str(self.marker)), ("GH_WRAPPER_PATH", str(ADDON / "gh"))):
+        self.answers = Path(folder.name) / "answers"
+        self.answers.mkdir()
+        self.permission = self.answers / "gh-auto.json"
+        self.mounts = Path(folder.name) / "mountinfo"
+        self.mount_answers("ro,noatime")
+        for name, value in (("MARKER_PATH", str(self.marker)), ("GH_WRAPPER_PATH", str(ADDON / "gh")),
+                            ("PANEL_ANSWERS_PATH", str(self.answers)), ("MOUNTS_PATH", str(self.mounts))):
             patcher = mock.patch.object(hook, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def mount_answers(self, *options_of_each_mount):
+        lines = [f"{number} 1 0:5 / {self.answers} {options} - ext4 /dev/sda rw\n"
+                 for number, options in enumerate(options_of_each_mount, 40)]
+        self.mounts.write_text(f"30 1 0:5 / {self.answers.parent} ro - ext4 /dev/sda rw\n" + "".join(lines))
 
     def answer(self, command, session_id="session-1", now=1000):
         event = {"tool_name": "Bash", "session_id": session_id, "tool_input": {"command": command}}
@@ -277,8 +289,62 @@ class AutoApproveHookTests(unittest.TestCase):
         self.marker.write_text("2000 session-1")
         self.assertIsNone(self.answer(command, now=2000))
 
+    def test_should_allow_and_refuse_as_under_the_marker_while_the_panel_switch_is_on(self):
+        self.permission.write_text('{\n  "format": 1\n}\n')
+        for session_id in ("session-1", "session-after-clear"):
+            self.assertEqual(self.answer("gh pr view 12 -R o/r", session_id), hook.ALLOW)
+        decision = self.answer("sleep 60; gh run list -R o/r --branch b")["hookSpecificOutput"]["decision"]
+        self.assertEqual(decision["behavior"], "deny")
+        self.permission.unlink()
+        self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+
+    def test_should_not_let_a_broken_marker_stop_the_panel_switch(self):
+        self.marker.write_text("² session-1", encoding="utf-8")  # a digit for str.isdigit() and no number for int()
+        self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+        self.permission.write_text('{"format": 1}')
+        self.assertEqual(self.answer("gh pr view 12 -R o/r"), hook.ALLOW)
+
+    def test_should_not_answer_for_a_panel_permission_that_the_session_could_have_made(self):
+        self.permission.write_text('{"format": 1}')
+        for options in ((), ("rw,noatime",), ("ro", "rw,errors=ro")):
+            with self.subTest(options=options):
+                self.mount_answers(*options)
+                self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+        self.mounts.unlink()
+        self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+
+    def test_should_not_answer_for_a_panel_permission_that_the_panel_does_not_write(self):
+        for content in ("", "{}", "[]", '{"format": 2}', '{"format": true}', '{"format": 1, "until": 5}', "\xff",
+                        '{"format": 1}' + " " * 200):
+            with self.subTest(content=content):
+                self.permission.write_text(content, encoding="latin-1")
+                self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+        self.permission.unlink()
+        elsewhere = self.answers.parent / "elsewhere"
+        elsewhere.write_text('{"format": 1}')
+        self.permission.symlink_to(elsewhere)
+        self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+        self.permission.unlink()
+        os.mkfifo(self.permission)
+        self.assertIsNone(self.answer("gh pr view 12 -R o/r"))
+
+    def test_should_know_the_read_only_mount_of_a_real_mount_table(self):
+        mounted = self.answers.parent / "mounted"
+        mounted.mkdir()
+        check = ("import importlib.machinery as m, sys; sys.dont_write_bytecode = True; "
+                 "print(m.SourceFileLoader('hook', sys.argv[2]).load_module().is_read_only_mount(sys.argv[1]))")
+        for remount, expected in (("mount -o remount,bind,ro", "True"), ("true", "False")):
+            script = f'mount --bind "$1" "$2" && {remount} "$2" && exec "$3" -I -c "$4" "$2" "$5"'
+            run = subprocess.run(["unshare", "-Urm", "sh", "-c", script, "sh", str(self.answers), str(mounted),
+                                  sys.executable, check, str(ADDON / "gh-auto-approve")],
+                                 capture_output=True, text=True) if shutil.which("unshare") else None
+            if run is None or run.returncode:
+                self.skipTest("no mount namespace here")
+            self.assertEqual(run.stdout.strip(), expected)
+
     def test_no_answer_for_a_call_that_runs_neither_tool(self):
         self.marker.write_text("2000 session-1")
+        self.permission.write_text('{"format": 1}')
         for command in ("grep -n gh notes.md", "git log --grep gh", "cat a | head -3", "echo 'gh pr view 1'",
                         "python3 -c 'print(1)'"):
             with self.subTest(command=command):

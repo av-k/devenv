@@ -1,16 +1,22 @@
 #!/usr/bin/python3 -I
-"""PermissionRequest hook of the gh add-on: the owner's autonomous mode for one Claude session.
+"""PermissionRequest hook of the gh add-on: the owner's autonomous mode.
 
-Claude Code asks before every `gh` and `devenv-push` call (managed ask rules). To
-let one session run them without prompts, the owner writes
-"<end time in epoch seconds> <session id>" into MARKER_PATH from the host. Until
-that time, this hook approves that session's calls, and only calls the gh wrapper
-would run anyway. In the same window it refuses, with a reason the agent reads, a
-call that runs gh or devenv-push in any other form (shell syntax around it, a form
-the wrapper refuses): the agent runs it again as one plain call and the owner is
-not asked. With no valid marker for the session it never answers, and Claude Code
-asks as usual. The session user cannot create or change MARKER_PATH: it is a
-root-owned file in a root-owned folder.
+Claude Code asks before every `gh` and `devenv-push` call (managed ask rules). The
+owner can let them run without prompts in two ways, and one of them is enough:
+
+- The switch on the owner panel, for every Claude session in this container: the
+  panel puts PANEL_PERMISSION_NAME into the folder of the answers, and "off"
+  removes it. The folder is a read-only mount, so the session cannot write it.
+- A marker, for one Claude session until an end time: the owner writes "<end time
+  in epoch seconds> <session id>" into MARKER_PATH from the host. The session user
+  cannot create or change it: it is a root-owned file in a root-owned folder.
+
+While one of them holds, this hook approves the calls that the gh wrapper would
+run anyway. It then also refuses, with a reason the agent reads, a call that runs
+gh or devenv-push in any other form (shell syntax around it, a form the wrapper
+refuses): the agent runs it again as one plain call and the owner is not asked.
+Both are read at each call. Without either, or in any doubt, the hook never
+answers, and Claude Code asks as usual.
 """
 
 import importlib.machinery
@@ -19,10 +25,16 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 
 MARKER_PATH = "/etc/devenv/gh-auto"
+PANEL_ANSWERS_PATH = "/run/devenv/panel/answers"
+PANEL_PERMISSION_NAME = "gh-auto.json"
+PANEL_PERMISSION = {"format": 1}
+MAX_PERMISSION_BYTES = 200
+MOUNTS_PATH = "/proc/self/mountinfo"
 GH_WRAPPER_PATH = "/opt/devenv/bin/gh"
 # Any of these, even inside quotes, leaves the call to the prompt: Bash would run or expand
 # something else than the plain words checked here
@@ -64,7 +76,8 @@ def decide(event):
         if reason is None:
             return None
         answer = deny(reason)
-    return answer if marker_allows(event.get("session_id")) else None  # last, so a marker removed meanwhile counts
+    # last, so a permission taken back meanwhile counts
+    return answer if marker_allows(event.get("session_id")) or panel_allows() else None
 
 
 def refusal_reason(command):
@@ -114,12 +127,50 @@ def marker_allows(session_id):
     try:
         with open(MARKER_PATH) as marker:
             fields = marker.read().split()
-    except OSError:
+        if len(fields) != 2 or not fields[0].isdigit():
+            return False
+        end_epoch_seconds, marker_session_id = int(fields[0]), fields[1]
+    except (OSError, ValueError):
         return False
-    if len(fields) != 2 or not fields[0].isdigit():
-        return False
-    end_epoch_seconds, marker_session_id = int(fields[0]), fields[1]
     return session_id == marker_session_id and time.time() < end_epoch_seconds
+
+
+def panel_allows():
+    """Whether the owner's switch on the panel is on. In a folder that is no read-only mount, as in a container
+    without the panel, the session itself could have made the file."""
+    try:
+        if not is_read_only_mount(PANEL_ANSWERS_PATH):
+            return False
+        permission = json.loads(read_panel_permission())
+    except (OSError, ValueError):
+        return False
+    return json.dumps(permission) == json.dumps(PANEL_PERMISSION)  # as text: in Python, true is equal to 1
+
+
+def is_read_only_mount(path):
+    options = []
+    with open(MOUNTS_PATH, encoding="utf-8", errors="replace") as mounts:
+        for line in mounts:
+            fields = line.split(" ")
+            if fields[4] == path:
+                options = fields[5].split(",")  # the last mount there covers the earlier ones
+    return "ro" in options
+
+
+def read_panel_permission():
+    """The bytes of the file. No link is followed, and a FIFO does not hold the call."""
+    folder = os.open(PANEL_ANSWERS_PATH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        file = os.open(PANEL_PERMISSION_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    finally:
+        os.close(folder)
+    try:
+        content = os.read(file, MAX_PERMISSION_BYTES + 1) if stat.S_ISREG(os.fstat(file).st_mode) else b""
+    finally:
+        os.close(file)
+    if len(content) > MAX_PERMISSION_BYTES:
+        raise ValueError("longer than the panel writes it")
+    return content
 
 
 def command_allowed(command):

@@ -5,6 +5,7 @@ HTTP, and owner-ask gives the answer to the right session."""
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,8 @@ from panel_demo_state import CHOICE_CARD, HTML_CARD, FakeState, write_page_files
 
 TIMEOUT_SECONDS = 30
 EXIT_NO_PANEL = 3
+EXIT_NO_CARD = 5
+ADDON = REPOSITORY / "addons" / "gh"
 
 
 class EndToEndTestCase(unittest.TestCase):
@@ -110,6 +113,75 @@ class EndToEndTest(EndToEndTestCase):
     def test_should_send_the_sessions_to_the_terminal_when_the_switch_is_off(self):
         self.call("/api/switch", {"id": "inbox", "on": False})
         self.assertEqual(self.ask(self.claude, "status").returncode, EXIT_NO_PANEL)
+
+
+    def test_should_end_the_wait_of_an_agent_whose_card_was_cleared(self):
+        card = self.claude.submit(**CHOICE_CARD)
+        environment = {**os.environ, "OWNER_ASK_POLL_SECONDS": "0.05"}
+        waiter = subprocess.Popen(self.claude.owner_ask_command("wait", card, "--timeout", str(TIMEOUT_SECONDS)),
+                                  stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment)
+        self.addCleanup(waiter.communicate)
+        self.addCleanup(waiter.kill)
+        self.claude.disconnect()
+        # It waits: a card that was gone before would give the same words.
+        with self.assertRaises(subprocess.TimeoutExpired):
+            waiter.wait(1)
+        self.assertEqual(self.call("/api/clear", {"starts": [self.claude.start]})["not_cleared"], [])
+        _, said = waiter.communicate(timeout=TIMEOUT_SECONDS)
+        self.assertEqual((waiter.returncode, said), (EXIT_NO_CARD, f"owner-ask: card {card} is gone\n"))
+
+
+class GhSwitchTest(EndToEndTestCase):
+    """The owner's switch on the panel, and the hook of the gh add-on as a process of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.state.start_session("claude", number=2, has_gh_switch=True)
+        self.second = self.state.start_session("claude", number=3, has_gh_switch=True)
+        self.marker = self.state.root / "marker"
+
+    def turn(self, session, on):
+        self.call("/api/gh-auto", {"start": session.start, "on": on})
+
+    def decision(self, session, command="gh pr view 1 --repo o/r"):
+        """What the hook answers in the container of this session, or None when it leaves the call to the owner. Only
+        the paths of the container are others here."""
+        mounts, hook = self.state.root / "mountinfo", self.state.root / "hook"
+        mounts.write_text(f"40 1 0:5 / {session.answers} ro - ext4 /dev/sda rw\n")
+        text = (ADDON / "gh-auto-approve").read_text()
+        for name, path in (("MARKER_PATH", self.marker), ("PANEL_ANSWERS_PATH", session.answers),
+                           ("MOUNTS_PATH", mounts), ("GH_WRAPPER_PATH", ADDON / "gh")):
+            text, count = re.subn(rf'^{name} = ".*"$', f'{name} = "{path}"', text, flags=re.MULTILINE)
+            self.assertEqual(count, 1, name)
+        hook.write_text(text)
+        event = {"tool_name": "Bash", "session_id": "the-conversation", "tool_input": {"command": command}}
+        run = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(event), stdout=subprocess.PIPE,
+                             text=True, check=True, timeout=TIMEOUT_SECONDS)
+        return json.loads(run.stdout)["hookSpecificOutput"]["decision"]["behavior"] if run.stdout else None
+
+    def test_should_let_the_calls_of_one_session_run_until_the_owner_turns_it_off(self):
+        self.assertIsNone(self.decision(self.first))
+        self.turn(self.first, True)
+        self.assertEqual([self.decision(self.first), self.decision(self.second)], ["allow", None])
+        self.assertEqual(self.decision(self.first, "cd /app && gh pr view 1 --repo o/r"), "deny")
+        # A new start has the same name and another folder.
+        again = self.state.start_session("claude", number=2, has_gh_switch=True)
+        self.assertEqual((again.name, self.decision(again)), (self.first.name, None))
+        self.turn(self.first, False)
+        self.assertIsNone(self.decision(self.first))
+
+    def test_should_leave_the_marker_of_the_host_alone(self):
+        self.marker.write_text("99999999999 the-conversation\n")
+        self.turn(self.first, True)
+        self.turn(self.first, False)
+        self.assertEqual(self.decision(self.first), "allow")
+
+    def test_should_not_take_the_permission_for_an_answer(self):
+        card = self.first.submit(**CHOICE_CARD)
+        self.turn(self.first, True)
+        self.assertEqual(self.ask(self.first, "check").stdout, "No new answer from the owner panel.\n")
+        self.answer(card, choice=1)
+        self.assertIn("choice 1", self.ask(self.first, "check").stdout)
 
 
 class AddonEndToEndTest(EndToEndTestCase):

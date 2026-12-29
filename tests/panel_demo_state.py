@@ -43,9 +43,9 @@ class FakeState:
             folder.mkdir(mode=0o700)
         self.sessions = []
 
-    def start_session(self, agent="claude", number=1, role="", connected=True):
+    def start_session(self, agent="claude", number=1, role="", connected=True, has_gh_switch=False):
         """The start folders get times one minute apart, in the order of the calls."""
-        session = FakeSession(self, agent, number, role, len(self.sessions))
+        session = FakeSession(self, agent, number, role, len(self.sessions), has_gh_switch)
         self.sessions.append(session)
         if connected:
             session.connect()
@@ -57,7 +57,7 @@ class FakeState:
 
 
 class FakeSession:
-    def __init__(self, state, agent, number, role, position):
+    def __init__(self, state, agent, number, role, position, has_gh_switch):
         self.name = f"devenv-{SLUG}-{agent}-{number}"
         started = FIRST_START + datetime.timedelta(minutes=position)
         self.start = f"{self.name}.{started:%Y%m%dT%H%M%SZ}.{position:08x}"
@@ -74,7 +74,8 @@ class FakeSession:
         self._held = None
         (self.folder / "session").write_text(
             f"format=1\nstart={self.start}\nname={self.name}\nagent={agent}\nrole={role}\n"
-            f"workdir={state.workspace}\nimage=devenv\nstarted={started:%Y-%m-%dT%H:%M:%SZ}\n", encoding="utf-8")
+            f"workdir={state.workspace}\nimage=devenv\nstarted={started:%Y-%m-%dT%H:%M:%SZ}\n"
+            + ("gh_auto=1\n" if has_gh_switch else ""), encoding="utf-8")
         # What the container sees under /run/devenv/panel.
         self.panel_dir = state.root / "mounts" / self.start
         self.panel_dir.mkdir(parents=True)
@@ -331,7 +332,7 @@ def build(root):
     state = FakeState(root)
     write_workspace(state.workspace)
     state.allowlist.write_text(DEMO_ALLOWLIST, encoding="utf-8")
-    claude = state.start_session("claude")
+    claude = state.start_session("claude", has_gh_switch=True)
     codex = state.start_session("codex", role="review checkout")
     agy = state.start_session("agy")
     for card in (CHOICE_CARD, STOP_CARD, HTML_CARD):

@@ -257,10 +257,45 @@ It is also safer than `git fetch` on the host for a repository that a session ca
 host, Git follows the config of the repository: a setting such as `core.sshCommand` names a program
 that then runs with your rights.
 
-## Autonomous mode for one Claude session
+## Autonomous mode
 
-By default Claude Code asks before every `gh` and `devenv-push` call. To let one Claude session run
-them without asking, until a time that you choose, write a marker into its container from the host.
+By default Claude Code asks before every `gh` and `devenv-push` call. You can let them run without
+a question in two ways. One of them is enough, and each is taken back on its own:
+
+| | The switch on the owner panel | The marker |
+| --- | --- | --- |
+| Counts for | Every Claude conversation in one container, also after `/clear` | One Claude session ID |
+| Ends | When you turn it off, or with the container | At the time that you wrote, or with the container |
+
+> [!WARNING]
+> Pushes of task branches, pull requests and comments then go out before you see them. So do merges
+> into the branches of your [merge file](#letting-a-session-merge). A text in a repository or in a
+> pull request can lead an agent to publish something.
+
+### The switch on the owner panel
+
+On the **Activity** tab of the [owner panel](owner-panel.md), press **GitHub without questions** at
+the session. One more press turns it off, and the next call is asked again. Every new session starts
+with "off".
+
+The switch is there for a connected session that you started with `devenv --with gh claude`, or with
+`devenv --with gh` and no agent, where you start Claude Code yourself. The image must know it. After
+an update of devenv, build the image again with `devenv --build --with gh` and start a new session.
+
+The panel puts the file `gh-auto.json` into the answers of that session. The session has them as a
+read-only mount, so it cannot write the file. Another session can write it when its own project
+directory holds the state folder of the panel, see
+[What the panel does not protect](owner-panel.md#what-the-panel-does-not-protect).
+
+A container can live on after its terminal is gone. The permission lives on with it, so the session
+stays on the tab under "Connection lost" until you turn the switch off or press **Remove**.
+
+"Off" takes back only the permission of the panel. A valid marker still counts until its end.
+
+### A marker for one Claude session
+
+To let one Claude session run the calls until a time that you choose, write a marker into its
+container from the host.
 
 Set `id` to the container ID of the session, see
 [Handing a session a token](#handing-a-session-a-token).
@@ -278,8 +313,13 @@ printf '%s %s\n' "$end" "$session" \
 To end it early, run `docker exec -u root "$id" rm -f /etc/devenv/gh-auto`. It also ends at the end
 time, and with the container.
 
-While the marker is valid, the `PermissionRequest` hook of the add-on answers "allow" for that one
-session. It does so only for a Bash call that is one of these, written as plain words:
+The session cannot write the marker: it is a root-owned file in the root-owned `/etc/devenv`.
+Another Claude session in the same container has another ID and is asked as usual.
+
+### What runs without a question
+
+While the switch is on or the marker is valid, the `PermissionRequest` hook of the add-on answers
+"allow". It does so only for a Bash call that is one of these, written as plain words:
 
 - a `gh` call that the wrapper would run (the wrapper checks it again when it runs);
 - `devenv-push <folder> <branch>` (the program checks the folder and the branch when it runs).
@@ -297,11 +337,9 @@ So `sleep 60; gh pr view 12`, a `cd` before the call and a pipe after it are ref
 such a call by the first word of each command in the line. A here-document line that starts with
 `gh` also counts, which costs the agent one retry and runs nothing.
 
-Everything else is asked as usual, `git push` included. Without a valid marker for the session the
-hook never answers, and Claude Code asks. Another Claude session in the same container has another
-ID and is asked as usual. The session cannot write the marker: it is a root-owned file in the
-root-owned `/etc/devenv`. Codex and Antigravity do not run the hooks of Claude Code: their own
-approval settings decide.
+Everything else is asked as usual, `git push` included. Without the switch and
+without a valid marker for the session the hook never answers, and Claude Code asks. Codex and
+Antigravity do not run the hooks of Claude Code: their own approval settings decide.
 
 ## Handing a session a token
 

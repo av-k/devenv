@@ -321,9 +321,133 @@ module.exports = (it) => {
     const lost = block(page, 'agy · agy-1');
     assert.deepStrictEqual(lost.querySelectorAll('li').map(textOf), ['card 1', 'card 2']);
     // Counts and not nodes: the report of a failed comparison of nodes would print the whole page.
-    assert.deepStrictEqual(['h3', 'button'].map((name) => lost.querySelectorAll(name).length), [0, 0]);
+    assert.strictEqual(lost.querySelectorAll('h3').length, 0);
+    assert.deepStrictEqual(lost.querySelectorAll('button').map(textOf), ['Remove']);
     assert(textOf(lost.querySelector('.head')).includes('✕ connection lost'), textOf(lost));
   });
+
+  it('should show the switch for gh only for a session that has it, and what it lets out', async (page) => {
+    const changes = [{ gh_auto: false }, { gh_auto: true, open_cards: 1 }, { gh_auto: null }, {},
+      { connected: false, gh_auto: false }, { connected: false, gh_auto: true }];
+    only(page, changes.map((change, index) => session(`claude-${index + 1}`, { ...change, start: `start-${index}` })));
+    await onActivity(page);
+    const switches = tab(page).querySelectorAll('.gh');
+    assert.deepStrictEqual(switches.map((node) => node.querySelector('button').getAttribute('aria-checked')),
+      ['true', 'false', 'true']);
+    for (const words of ['all Claude conversations in this container', 'branches', 'pull requests', 'comments',
+      'merges where you have allowed them', 'a marker that a host script wrote goes on']) {
+      assert(textOf(switches[0]).includes(words), `not "${words}" in: ${textOf(switches[0])}`);
+    }
+    assert(textOf(switches[2]).includes('The permission is still there'), textOf(switches[2]));
+  });
+
+  it('should turn the switch for gh on and off, and keep the focus on it', async (page) => {
+    const owner = session('claude-1', { gh_auto: false });
+    only(page, [owner]);
+    await onActivity(page);
+    for (const on of [true, false]) {
+      owner.gh_auto = on;
+      await page.click(page.button(tab(page), 'GitHub without questions'));
+      const control = page.button(tab(page), 'GitHub without questions');
+      assert.deepStrictEqual(page.writes.pop(), ['/api/gh-auto', { start: owner.start, on }]);
+      assert.strictEqual(control.getAttribute('aria-checked'), String(on));
+      assert(page.document.activeElement === control, 'the focus is not on the switch');
+    }
+  });
+
+  it('should go from the switch of a lost session to its "Remove" when the switch goes away', async (page) => {
+    const lost = session('claude-1', { connected: false, gh_auto: true });
+    only(page, [lost], { cards: [cardEntry(lost, 1)] });
+    await onActivity(page);
+    const control = page.button(tab(page), 'GitHub without questions');
+    control.focus();
+    lost.gh_auto = false;
+    await page.click(control);
+    assert.deepStrictEqual(page.writes, [['/api/gh-auto', { start: lost.start, on: false }]]);
+    assert.strictEqual(tab(page).querySelectorAll('.gh').length, 0);
+    assert(page.document.activeElement === page.button(tab(page), 'Remove'), 'the focus is not on "Remove"');
+  });
+
+  it('should remove one lost session, or all that are shown', async (page) => {
+    const lost = [1, 2].map((number) => session(`claude-${number}`, { connected: false, start: `start-${number}` }));
+    only(page, [session('claude-3'), ...lost], { cards: lost.map((owner, index) => cardEntry(owner, index)) });
+    page.answers.set('/api/clear', { not_cleared: [] });
+    await onActivity(page);
+    assert(textOf(tab(page)).includes('An agent that still waits for an answer gets none.'), textOf(tab(page)));
+    await page.click(page.button(block(page, 'Claude · claude-1'), 'Remove'));
+    await page.click(page.button(tab(page), 'Remove all'));
+    assert.deepStrictEqual(page.writes,
+      [['/api/clear', { starts: ['start-1'] }], ['/api/clear', { starts: ['start-1', 'start-2'] }]]);
+  });
+
+  it('should offer nothing to remove without a lost session', async (page) => {
+    only(page, [session('claude-1')]);
+    await onActivity(page);
+    assert.strictEqual(tab(page).querySelectorAll('button').length, 0, textOf(tab(page)));
+  });
+
+  it('should say at a session that was not removed why, also when it is connected again', async (page) => {
+    const back = session('claude-1', { connected: false });
+    only(page, [back], { cards: [cardEntry(back, 1)] });
+    await onActivity(page);
+    page.answers.set('/api/clear', { not_cleared: [{ start: back.start, error: 'session-connected' }] });
+    back.connected = true;
+    await page.click(page.button(tab(page), 'Remove all'));
+    assert.deepStrictEqual(groupTitles(page), [WITH_CARDS]);
+    assert(textOf(claude(page)).includes('! This session is connected, or the panel cannot tell. Its cards stay.'));
+  });
+
+  it('should keep only the session that was not removed, and say why', async (page) => {
+    const [gone, kept] = [1, 2].map((number) => session(`claude-${number}`,
+      { connected: false, start: `start-${number}` }));
+    only(page, [gone, kept], { cards: [cardEntry(gone, 1), cardEntry(kept, 2)] });
+    await onActivity(page);
+    page.answers.set('/api/clear', { not_cleared: [{ start: kept.start, error: 'not-cleared' }] });
+    only(page, [kept], { cards: [cardEntry(kept, 2)] });
+    await page.click(page.button(tab(page), 'Remove all'));
+    assert.strictEqual(blocks(page).length, 1);
+    assert(textOf(block(page, 'Claude · claude-2')).includes('! The cards of this session could not be moved.'));
+  });
+
+  it('should say of a press during another write that it was not sent', async (page) => {
+    const owner = session('claude-1', { gh_auto: false });
+    const lost = session('claude-2', { connected: false });
+    only(page, [owner, lost], { cards: [cardEntry(lost, 1)] });
+    page.answers.set('/api/clear', { not_cleared: [] });
+    await onActivity(page);
+    const release = page.holdAnswers();
+    await page.click(page.button(tab(page), 'GitHub without questions'));
+    await page.click(page.button(tab(page), 'Remove'));
+    const isSaid = () => textOf(block(page, 'Claude · claude-2')).includes('so this one was not sent');
+    assert(isSaid(), textOf(tab(page)));
+    await release();
+    assert(isSaid(), 'the end of the other write took the line away');
+    assert.strictEqual(page.writes.length, 1);
+    await page.click(page.button(tab(page), 'Remove'));
+    assert(!isSaid(), textOf(tab(page)));
+  });
+
+  for (const [label, place] of [['GitHub without questions', '.quiet'], ['Remove', '.block'],
+    ['Remove all', '.group']]) {
+    it(`should say of "${label}" without an answer that its result is not known until a new state`, async (page) => {
+      const owner = session('claude-1', { gh_auto: false });
+      const lost = session('claude-2', { connected: false });
+      only(page, [owner, lost], { cards: [cardEntry(lost, 1)] });
+      await onActivity(page);
+      page.isAnswerLost = true;
+      page.isOffline = true;
+      await page.click(page.button(tab(page), label));
+      await page.poll();
+      const shownLines = () => tab(page).querySelectorAll('.bad').filter((node) => node.isShown());
+      const [said, ...others] = shownLines();
+      assert(textOf(said).includes('it is not known whether this was done'), textOf(said));
+      assert.strictEqual(others.length, 0);
+      assert(tab(page).querySelectorAll(place).some((node) => node.contains(said)), 'the line stands elsewhere');
+      page.isOffline = false;
+      await page.poll();
+      assert.deepStrictEqual(shownLines().map(textOf), []);
+    });
+  }
 
   it('should put blocking cards first and put-off cards last', async (page) => {
     const owner = session('claude-1');

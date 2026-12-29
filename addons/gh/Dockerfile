@@ -107,6 +107,11 @@ RUN export HOME=/root \
 COPY --chown=0:0 --chmod=0555 gh devenv-fetch devenv-push /opt/devenv/bin/
 COPY --chown=0:0 --chmod=0555 gh-auto-approve /opt/devenv/lib/
 
+# Says that the hook in this image knows the switch of the owner panel. The
+# launcher passes it on, and the panel shows the switch only then. An add-on
+# image that is built on top of this one inherits the label.
+LABEL devenv.gh-auto="1"
+
 # Claude Code asks before `gh`, `devenv-push` and `git push` calls, in every
 # project and in auto mode too, refuses gh called by an absolute path, runs
 # devenv-fetch by its full path without a question, and runs the
@@ -121,8 +126,9 @@ COPY --chown=0:0 --chmod=0444 managed-settings.json /etc/claude-code/managed-set
 # The four programs start in the image, not first in a session: the wrapper
 # runs gh for an allowed operation and refuses a forbidden one with its own
 # message, devenv-fetch and devenv-push refuse a call without arguments, and
-# the hook answers "allow" only while a marker names the session. The test
-# marker is removed in the same step, so the image carries none. A login shell
+# the hook answers "allow" only while a marker names the session (a build has no
+# mount for the switch of the owner panel). The test marker is removed in the
+# same step, so the image carries none. A login shell
 # of the session's user must find the commands as well: /etc/profile sets a PATH
 # of its own, and the base puts the image's PATH back in /etc/profile.d.
 # Without that file `gh` in `bash -lc` is /usr/bin/gh, past the list of allowed

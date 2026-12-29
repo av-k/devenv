@@ -131,6 +131,9 @@ cards. It shows what the sessions sent, not what they do. The sessions stand in 
 | Activity unknown | Connected sessions of which the panel knows no open card |
 | Connection lost | Sessions that the panel does not see running |
 
+Two things can be changed on this tab: see [GitHub without questions](#github-without-questions) and
+[Remove a lost session](#remove-a-lost-session).
+
 A connected session is never called working: the panel cannot tell whether it works. A `host-run`
 card means that a session asked for the run. What the panel knows of the run itself is under
 [Runs on the host](#runs-on-the-host).
@@ -147,6 +150,32 @@ What the tab shows and counts has limits:
   The tab says how many of them an answer of the panel left out because it was too large.
 - Notices have limits too, so a notice about a later session can be missing.
 - The tab warns when the panel reached its session limit or its answer was too large.
+
+### GitHub without questions
+
+A connected session with the [gh add-on](gh-add-on.md) has the switch **GitHub without questions**
+when it was started for Claude Code, or as a shell without an agent. It is off when a session
+starts. While it is on, Claude Code does not ask you before the `gh` calls that the add-on allows,
+for all Claude conversations in that container. Pushes of task branches, pull requests and comments
+then go out before you see them, and so do merges where you have allowed them. See
+[Autonomous mode](gh-add-on.md#autonomous-mode) for what runs and how it ends.
+
+This switch is a permission. An answer on a card is none, and the two have nothing to do with each
+other: an answer never turns the switch on.
+
+### Remove a lost session
+
+A session under **Connection lost** has the button **Remove**, and the group has **Remove all**.
+They take the cards off the panel, on the **Questions** tab too, and take the GitHub permission of
+the session back. **Remove all** counts for the sessions that you see at that moment.
+
+- Nothing is deleted. The cards move to `owner/cleared-cards/` in the state folder of the project
+  directory, into one folder for each removed session. The panel never reads that folder and never
+  empties it, and it has no way to bring the cards back.
+- The container of a lost session can live on. An agent there that still waits for the answer gets
+  the message that its card is gone. When it sends a new card, the session is back in the group.
+- A session that is connected again keeps its cards, and the page says so. So does one whose lock
+  the panel cannot open.
 
 ### Runs on the host
 
@@ -455,13 +484,14 @@ for the shell itself. The value takes no command substitution (`$(...)` or backq
     owner/later.json             the cards you put off
     owner/session-start          your permission for the start program
     owner/allowlist-copies/      the allowlist as it was before each of the last saves
+    owner/cleared-cards/         the cards of the lost sessions that you removed
     sessions/<session folder>/   one for each start of a session
       session                    name, agent, role and more
       alive.lock
       requests/cards/            open cards
       requests/done/             notes about closed cards
       requests/status/           reports of the tools
-      answers/                   your answers
+      answers/                   your answers, and gh-auto.json while GitHub without questions is on
       runs/                      records of the host runs, written by the recorder
 ```
 
@@ -499,10 +529,14 @@ When the launcher cannot set this up, it prints why, and the session starts with
 
 - An answer is a choice inside the task, not a permission. The agent is told so, and nothing
   enforces it.
+- While **GitHub without questions** is on, nobody looks at a push, a pull request or a comment
+  before it goes out. A session whose project directory holds the state folder can give this
+  permission to the other sessions. It runs without the panel, so it cannot give it to itself.
 - Another process of your user on the host can read and change the state folder and the allowlist.
 - The panel knows only its own project directory. Keep the allowlist out of the directories of all
   your projects, or a session there can change it.
-- Whoever has the address with the token can change the allowlist. There is no second question.
+- Whoever has the address with the token can change the allowlist and turn on **GitHub without
+  questions**. There is no second question.
 - You run a host script with your own rights. The session wrote it and can still change it after
   the card, because the SHA-256 covers the card only. Read it before you run it. The script could
   also change the record of its run.

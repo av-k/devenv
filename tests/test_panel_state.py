@@ -1293,6 +1293,14 @@ class ManySessionsTest(StateTestCase):
         with mock.patch.object(state, "MAX_SESSIONS_SHOWN", 2):
             self.assertEqual(self.shown(), [connected.start, newest.start])
 
+    def test_should_keep_a_lost_session_with_the_permission_for_gh_before_newer_ones(self):
+        connected = self.add_session(connected=True)
+        allowed = self.add_session(has_gh_switch=True)
+        (allowed.answers / "gh-auto.json").write_text('{"format": 1}')
+        self.add_session()
+        with mock.patch.object(state, "MAX_SESSIONS_SHOWN", 2):
+            self.assertEqual(self.shown(), [connected.start, allowed.start])
+
     def test_should_show_no_card_of_a_session_that_is_left_out(self):
         self.add_session()
         newest = self.add_session()

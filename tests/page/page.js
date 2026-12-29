@@ -24,12 +24,15 @@ const API_METHODS = {
   '/api/answer': 'POST',
   '/api/later': 'POST',
   '/api/switch': 'POST',
+  '/api/gh-auto': 'POST',
+  '/api/clear': 'POST',
   '/api/allowlist': 'GET',
   '/api/allowlist/check': 'POST',
   '/api/allowlist/save': 'POST'
 };
 const TOKEN_HEADER = 'x-devenv-panel-token';
 const MOST_BODY_BYTES = 16 * 1024;
+const MOST_CLEAR_BODY_BYTES = 32 * 1024;
 const MOST_ALLOWLIST_BODY_BYTES = 512 * 1024;
 const REFUSAL_STATUS = { 'bad-request': 400, forbidden: 403, 'not-found': 404, 'method-not-allowed': 405 };
 
@@ -87,6 +90,11 @@ function isJsonObject(text) {
   }
 }
 
+function mostBodyBytes(address) {
+  if (address.startsWith('/api/allowlist/')) return MOST_ALLOWLIST_BODY_BYTES;
+  return address === '/api/clear' ? MOST_CLEAR_BODY_BYTES : MOST_BODY_BYTES;
+}
+
 // The code with which server.py refuses a request of fetch(), or null.
 function refusalOf(address, method, { headers = {}, body, mode }, token) {
   // The browser joins two spellings of one header name into one value.
@@ -103,7 +111,7 @@ function refusalOf(address, method, { headers = {}, body, mode }, token) {
     if (![undefined, 'cors'].includes(mode)) return 'forbidden';
     const type = (sent.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (type !== 'application/json') return 'bad-request';
-    const mostBytes = address.startsWith('/api/allowlist/') ? MOST_ALLOWLIST_BODY_BYTES : MOST_BODY_BYTES;
+    const mostBytes = mostBodyBytes(address);
     if (!isJsonObject(body) || Buffer.byteLength(body) > mostBytes) return 'bad-request';
   }
   return allowed ? null : 'not-found';
@@ -118,6 +126,7 @@ class Page {
     this.token = TOKEN; // what the server takes
     this.refusal = null; // the error code of the next write
     this.isAnswerLost = false; // whether the next write is done and its answer gets lost
+    this.isOffline = false; // whether the reads of the state fail
     this.answers = new Map(); // path -> the object that it answers, for a path other than /api/state
     this.gate = null; // a promise that every answer but the state waits for
     this.refusalGate = null; // the same for a request that the server refuses
@@ -184,6 +193,7 @@ class Page {
     }
     if (address === '/api/state') {
       this.reads += 1;
+      if (this.isOffline) throw new TypeError('the connection was refused');
       return reply(200, this.state);
     }
     if (method === 'POST') this.writes.push([address, JSON.parse(options.body)]);

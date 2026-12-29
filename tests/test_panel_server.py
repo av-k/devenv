@@ -46,6 +46,7 @@ BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without
 INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
          "switch": {"id": "inbox", "on": True, "changed": False, "digest": None}, "status": None,
          "not_reported": None, "reports_left_out": False, "warnings": []}
+WRITES = ("/api/switch", "/api/gh-auto", "/api/clear")
 LIST_TEXT = "# --- Shop ---\nshop.example.com\n"
 FAKE_UNITS = (
     Unit(id="conveyor", script="conveyor.js", read=lambda context: (BOARD, []), most_bytes=1024),
@@ -157,7 +158,9 @@ class SenderTest(ServerTestCase):
                 self.assert_forbidden("GET", "/api/state", X_Devenv_Panel_Token=token)
 
     def test_should_refuse_a_write_without_a_token(self):
-        self.assert_forbidden("POST", "/api/switch", X_Devenv_Panel_Token=None)
+        for path in WRITES:
+            with self.subTest(path=path):
+                self.assert_forbidden("POST", path, X_Devenv_Panel_Token=None)
 
     def test_should_refuse_another_host(self):
         port = self.server.server_port
@@ -168,12 +171,15 @@ class SenderTest(ServerTestCase):
 
     def test_should_refuse_another_host_for_the_page(self):
         self.assert_forbidden("GET", "/", Host="evil.example")
+        for path in WRITES:
+            self.assert_forbidden("POST", path, Host="evil.example")
 
     def test_should_refuse_a_write_without_the_exact_origin(self):
         for origin in (None, "null", "http://evil.example", f"https://{self.address}", f"http://{self.address}/",
                        f"http://localhost:{self.server.server_port}"):
-            with self.subTest(origin=origin):
-                self.assert_forbidden("POST", "/api/switch", Origin=origin)
+            for path in WRITES:
+                with self.subTest(origin=origin, path=path):
+                    self.assert_forbidden("POST", path, Origin=origin)
 
     def test_should_need_no_token_for_the_page(self):
         self.assertEqual(self.request("GET", "/", X_Devenv_Panel_Token=None)[0], 200)
@@ -426,6 +432,164 @@ class ApiTest(ServerTestCase):
         self.assertEqual(self.post("/api/switch", {"id": "tool", "on": True, "seen": "0" * 64}),
                          (404, {"error": "description-changed"}))
         self.assertEqual(self.read_state()["switches"], {"inbox": True})
+
+
+class GhSwitchTest(ServerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.claude = self.state.start_session("claude", number=2, has_gh_switch=True)
+
+    def turn(self, on, session=None):
+        return self.post("/api/gh-auto", {"start": (session or self.claude).start, "on": on})
+
+    def shown(self):
+        return {entry["start"]: entry["gh_auto"] for entry in self.read_state()["sessions"]}
+
+    def test_should_turn_the_permission_of_one_session_on_and_off(self):
+        other = self.state.start_session("claude", number=3, has_gh_switch=True)
+        permission = self.claude.answers / "gh-auto.json"
+        for on in (True, True, False, False):
+            self.assertEqual(self.turn(on), (200, {"ok": True}))
+            self.assertEqual(self.shown(), {self.session.start: None, self.claude.start: on, other.start: False})
+            self.assertEqual(json.loads(permission.read_text()) if on else permission.exists(), on and {"format": 1})
+        self.assertEqual(list(self.claude.answers.iterdir()), [])
+
+    def test_should_have_the_switch_at_a_shell_where_the_owner_starts_claude(self):
+        shell = self.state.start_session("shell", has_gh_switch=True)
+        self.assertIs(self.shown()[shell.start], False)
+        self.assertEqual(self.turn(True, shell), (200, {"ok": True}))
+        self.assertIs(self.shown()[shell.start], True)
+
+    def test_should_give_no_permission_to_a_session_without_the_switch(self):
+        codex = self.state.start_session("codex", has_gh_switch=True)
+        for session in (self.session, codex):
+            self.assertEqual(self.turn(True, session), (409, {"error": "no-gh-switch"}))
+            self.assertEqual(list(session.answers.iterdir()), [])
+            self.assertIsNone(self.shown()[session.start])
+
+    def test_should_give_a_lost_session_no_permission_and_take_the_one_it_has(self):
+        self.turn(True)
+        self.claude.disconnect()
+        # Without a card, so only the permission keeps it on the page.
+        self.assertIs(self.shown()[self.claude.start], True)
+        self.assertEqual(self.turn(True), (409, {"error": "session-not-connected"}))
+        self.assertEqual(self.turn(False), (200, {"ok": True}))
+        self.assertNotIn(self.claude.start, self.shown())
+
+    def test_should_refuse_what_is_no_press_of_the_switch(self):
+        start = self.claude.start
+        for content in ({"start": start}, {"start": start, "on": 1}, {"start": start, "on": None}, {"on": True},
+                        {"start": "../x", "on": True}, {"start": start, "on": True, "until": 5}):
+            with self.subTest(content=content):
+                self.assertEqual(self.post("/api/gh-auto", content), (400, {"error": "bad-request"}))
+        gone = {"start": "devenv-x.20261224T120000Z.00000000", "on": True}
+        self.assertEqual(self.post("/api/gh-auto", gone), (404, {"error": "no-such-session"}))
+
+
+class ClearTest(ServerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.archive = self.state.folder / "owner" / "cleared-cards"
+        self.put_card()
+        self.connected = self.state.start_session("codex")
+        self.session.disconnect()
+
+    def clear(self, *starts):
+        return self.post("/api/clear", {"starts": list(starts)})
+
+    def shown(self):
+        """(the starts of the sessions, the starts of the cards)."""
+        shown = self.read_state()
+        return [entry["start"] for entry in shown["sessions"]], [entry["start"] for entry in shown["cards"]]
+
+    def test_should_take_a_lost_session_off_the_page_and_keep_its_cards_in_the_archive(self):
+        self.assertEqual(self.shown(), ([self.connected.start, self.session.start], [self.session.start]))
+        card = (self.session.cards / f"{CARD_ID}.json").read_bytes()
+        self.assertEqual(self.clear(self.session.start), (200, {"ok": True, "not_cleared": []}))
+        self.assertEqual(self.shown(), ([self.connected.start], []))
+        [folder] = self.archive.iterdir()
+        self.assertRegex(folder.name, rf"^{re.escape(self.session.start)}\.\d{{8}}T\d{{6}}Z\.[0-9a-f]{{8}}$")
+        self.assertEqual({file.name: file.read_bytes() for file in folder.iterdir()}, {f"{CARD_ID}.json": card})
+
+    def test_should_refuse_a_session_that_connected_after_the_look_and_clear_the_others(self):
+        back = self.state.start_session("claude", number=2, connected=False)
+        shutil.copy(self.session.cards / f"{CARD_ID}.json", back.cards)
+        self.assertEqual(len(self.shown()[1]), 2)
+        back.connect()
+        self.assertEqual(self.clear(back.start, self.session.start),
+                         (200, {"ok": True, "not_cleared": [{"start": back.start, "error": "session-connected"}]}))
+        self.assertEqual(self.shown(), ([self.connected.start, back.start], [back.start]))
+
+    def test_should_refuse_a_session_whose_lock_cannot_be_opened(self):
+        self.session.lock.unlink()
+        self.session.lock.symlink_to(self.connected.lock)
+        self.assertEqual(self.clear(self.session.start)[1]["not_cleared"],
+                         [{"start": self.session.start, "error": "session-connected"}])
+        self.assertTrue((self.session.cards / f"{CARD_ID}.json").exists())
+
+    def test_should_take_back_the_permission_of_a_session_without_a_card(self):
+        for number, missing in enumerate(((), ("cards",), ("cards", "done", "status", "")), 2):
+            with self.subTest(missing=missing):
+                session = self.state.start_session("claude", number, has_gh_switch=True)
+                self.post("/api/gh-auto", {"start": session.start, "on": True})
+                for name in missing:
+                    (session.requests / name).rmdir()
+                session.disconnect()
+                self.assertIn(session.start, self.shown()[0])
+                self.assertEqual(self.clear(session.start), (200, {"ok": True, "not_cleared": []}))
+                self.assertNotIn(session.start, self.shown()[0])
+                self.assertFalse((session.answers / "gh-auto.json").exists())
+
+    def test_should_follow_no_link_in_the_place_of_a_folder(self):
+        for name in ("cards", "requests"):
+            with self.subTest(name=name):
+                session = self.state.start_session("claude", len(name), connected=False)
+                (session.cards / f"{CARD_ID}.json").write_text("kept")
+                outside = self.state.root / f"outside-{name}"
+                getattr(session, name).rename(outside)
+                getattr(session, name).symlink_to(outside)
+                self.assertEqual(self.clear(session.start), (200, {"ok": True, "not_cleared": []}))
+                kept = outside if name == "cards" else outside / "cards"
+                self.assertEqual((kept / f"{CARD_ID}.json").read_text(), "kept")
+                moved = [entry.readlink() for entry in self.archive.glob(f"{session.start}.*")]
+                # Without `requests` there is no folder of cards to move.
+                self.assertEqual(moved, [outside] if name == "cards" else [])
+                self.assertEqual(os.path.lexists(session.cards), name == "requests")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write to any folder")
+    def test_should_take_the_permission_back_also_when_the_cards_cannot_be_moved(self):
+        session = self.state.start_session("claude", number=2, has_gh_switch=True)
+        shutil.copy(self.session.cards / f"{CARD_ID}.json", session.cards)
+        self.post("/api/gh-auto", {"start": session.start, "on": True})
+        session.disconnect()
+        session.requests.chmod(0o500)
+        self.addCleanup(session.requests.chmod, 0o700)
+        with contextlib.redirect_stderr(io.StringIO()):
+            _, answer = self.clear(session.start)
+        self.assertEqual(answer["not_cleared"], [{"start": session.start, "error": "not-cleared"}])
+        self.assertEqual(list(session.answers.iterdir()), [])
+        self.assertIn(session.start, self.shown()[1])
+
+    def test_should_say_which_session_could_not_be_cleared(self):
+        (self.state.folder / "owner").symlink_to(self.state.root)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            _, answer = self.clear(self.session.start)
+        self.assertEqual(answer["not_cleared"], [{"start": self.session.start, "error": "not-cleared"}])
+        self.assertIn(f"the cards of {self.session.start} are not cleared: symbolic-link", log.getvalue())
+        self.assertEqual(self.shown()[1], [self.session.start])
+
+    def test_should_take_all_sessions_that_one_page_can_show(self):
+        gone = [f"{'x' * 97}{number}.20261224T120000Z.00000000" for number in range(100, 299)]
+        status, answer = self.clear(*gone, self.session.start)
+        self.assertEqual((status, [entry["start"] for entry in answer["not_cleared"]]), (200, gone))
+        self.assertEqual(self.shown()[1], [])
+
+    def test_should_refuse_what_is_no_list_of_sessions(self):
+        for starts in ([], "x", None, ["../x"], [1], [self.session.start] * (state.MAX_SESSIONS_SHOWN + 1)):
+            with self.subTest(starts=starts):
+                self.assertEqual(self.post("/api/clear", {"starts": starts}), (400, {"error": "bad-request"}))
+        self.assertEqual(self.shown()[1], [self.session.start])
 
 
 class AllowlistTest(ServerTestCase):

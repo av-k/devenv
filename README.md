@@ -301,7 +301,7 @@ These files and places belong to devenv:
 | `.agents/guard/git/` in the project | Checks that run with the Git hooks |
 | `.agents/addons/*.conf` in the project | Descriptions of workspace tools for the panel |
 | `docs/<folder>/CONTEXT.md` in the project | Tasks that the panel shows on its Conveyor tab |
-| the state folder | Cards, answers, switches, and your permission for the start program |
+| the state folder | Cards, answers, switches, and your permissions for the start program and for GitHub |
 | Docker volumes `devenv-claude`, `devenv-codex`, `devenv-gemini` | The login, settings and history of each agent, for all projects |
 
 ## Network
@@ -410,9 +410,9 @@ change an answer after that. Some cards only tell you something, ask you to run 
 host, or send you to the terminal. Read a script before you run it: a session can write it, and it
 runs with your rights.
 
-**An answer is not a permission.** It is a choice inside the task that the agent already has. For a
-commit, a push, a merge or an install, the agent has to ask in the terminal. The agent is told so
-with each answer, but nothing enforces it.
+**An answer is not a permission.** It is a choice inside the task that the agent already has. It is
+told to ask in the terminal for a commit, a push, a merge or an install, but nothing enforces it.
+Only [GitHub without questions](guides/owner-panel.md#github-without-questions) is a permission.
 
 **Tell your agents to use it.** Agents do not know the panel by themselves. Add a rule to the
 `AGENTS.md` of your project, for example:

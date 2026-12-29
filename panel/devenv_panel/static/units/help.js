@@ -42,7 +42,7 @@
           parts: [
             'The card is “{markSent}” until the session takes the answer and closes the card. Then it moves to the recent cards.',
             'Some sessions do not wake by themselves. Such a session takes the answer when its agent next runs `owner-ask check`, usually at your next message to it. Its card says so.',
-            'An answer is a choice inside the task that the session already has. It is not a permission to commit, push, merge, deploy or install: the session must ask for those in its terminal. The agent is told so with every answer, but nothing enforces it.'
+            'An answer is a choice inside the task that the session already has. It is not a permission to commit, push, merge, deploy or install: the session must ask for those in its terminal. The agent is told so with every answer, but nothing enforces it. Only the switch “GitHub without questions” on the tab Activity is a permission.'
           ]
         },
         {
@@ -72,6 +72,8 @@
           title: 'Activity',
           parts: [
             'The tab Activity shows for each session its open cards, the answers that you sent for them and its last closed cards. It does not show what a session does. A connected session stands under “Activity unknown” when the panel knows of no open card of it: the panel cannot tell whether it works.',
+            'The switch “GitHub without questions” stands at a connected session of Claude, or a shell without an agent, whose image has the add-on for GitHub. It is off at the start. While it is on, pushes of task branches, pull requests and comments of all Claude conversations in that container go out without your look, and so do merges where you have allowed them. “Off” counts from the next call. It does not end a marker that a host script wrote.',
+            'A session whose connection is lost has the button “Remove”, and the group has “Remove all”. They take its cards off the panel and its permission for GitHub back. While the permission is there, such a session keeps the switch, so that you can turn it off. The cards move to the folder `owner/cleared-cards` in the state folder: nothing is deleted. An agent that still waits for an answer gets none.',
             'A card with a script for the host means that the session asked for the run. The tab Questions says under the command of the card whether its part before `--` records the run. This part is the recorder of the panel: it records when your command starts and when it ends, with its exit code. The part after `--` is your own command. The panel starts nothing: you run the command.',
             'Under such a card the tab says what was recorded:',
             [
@@ -208,7 +210,7 @@
           parts: [
             'На карточке стоит «{markSent}», пока сессия не заберёт ответ и не закроет карточку. Потом карточка уходит в недавние.',
             'Некоторые сессии не просыпаются сами. Такая сессия заберёт ответ, когда её агент в следующий раз выполнит `owner-ask check`, обычно при вашем следующем сообщении в ней. На карточке об этом сказано.',
-            'Ответ — это выбор внутри задачи, которая у сессии уже есть. Это не разрешение на коммит, push, слияние, деплой или установку: о них сессия должна спросить в своём терминале. Агенту говорят об этом с каждым ответом, но технически это ничем не закреплено.'
+            'Ответ — это выбор внутри задачи, которая у сессии уже есть. Это не разрешение на коммит, push, слияние, деплой или установку: о них сессия должна спросить в своём терминале. Агенту говорят об этом с каждым ответом, но технически это ничем не закреплено. Разрешение даёт только переключатель «GitHub без вопросов» на вкладке «Активность».'
           ]
         },
         {
@@ -238,6 +240,8 @@
           title: 'Активность',
           parts: [
             'Вкладка «Активность» показывает по каждой сессии её открытые карточки, ваши отправленные ответы по ним и последние закрытые карточки. Что сессия делает, там не видно. Сессия на связи стоит в группе «Активность неизвестна», когда пульт не знает о её открытых карточках: работает ли она, он сказать не может.',
+            'Переключатель «GitHub без вопросов» стоит у подключённой сессии Claude или у сессии, запущенной без агента (shell), если в её образе есть надстройка для GitHub. В начале он выключен. Пока он включён, ветки задач, пул-реквесты и комментарии всех диалогов Claude в этом контейнере уходят на GitHub без вашего просмотра. Слияния тоже проходят без вопроса, если вы их где-то разрешили. Выключение действует со следующего вызова. Разрешение, которое записал скрипт на хосте, оно не отменяет.',
+            'У сессии, связь с которой потеряна, есть кнопка «Убрать», а у всей группы — «Убрать все». Они снимают её карточки с пульта и отменяют её разрешение для GitHub. Пока разрешение действует, переключатель у такой сессии остаётся, чтобы вы могли его выключить. Карточки переносятся в папку `owner/cleared-cards` в папке состояния: ничего не удаляется. Агент, который ещё ждёт ответа, его не получит.',
             'Карточка со скриптом для хоста значит, что сессия попросила его запустить. На вкладке «Вопросы» под командой карточки сказано, записывает ли запуск её часть до `--`. Эта часть — программа записи из пульта: она записывает, когда ваша команда началась и когда закончилась, с кодом выхода. Часть после `--` — ваша собственная команда. Пульт сам ничего не запускает: команду запускаете вы.',
             'Под такой карточкой вкладка пишет, что записано:',
             [

@@ -37,7 +37,9 @@ CONNECTION_SECONDS = 5
 MAX_CONNECTIONS = 32
 MAX_BODY_BYTES = 16 * 1024
 # A path without an entry here takes at most MAX_BODY_BYTES.
-BODY_LIMITS = {"/api/allowlist/check": allowlist.MAX_BODY_BYTES, "/api/allowlist/save": allowlist.MAX_BODY_BYTES}
+BODY_LIMITS = {"/api/allowlist/check": allowlist.MAX_BODY_BYTES, "/api/allowlist/save": allowlist.MAX_BODY_BYTES,
+               # The names of all sessions that one page can show.
+               "/api/clear": 32 * 1024}
 CONTENT_LENGTH_PATTERN = re.compile(r"[0-9]{1,8}")
 
 HTML = "text/html; charset=utf-8"
@@ -56,6 +58,7 @@ CORE_FILES = {
 }
 API_PREFIX = "/api/"
 API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST",
+               "/api/gh-auto": "POST", "/api/clear": "POST",
                "/api/allowlist": "GET", "/api/allowlist/check": "POST", "/api/allowlist/save": "POST"}
 
 HEADERS = {
@@ -68,10 +71,10 @@ HEADERS = {
 
 STATUS_BY_CODE = {
     "bad-request": 400, "forbidden": 403, "not-found": 404, "no-such-card": 404, "no-such-switch": 404,
-    "description-changed": 404, "method-not-allowed": 405, "card-changed": 409, "already-answered": 409,
-    "not-answerable": 409, "session-not-connected": 409, "allowlist-changed": 409, "allowlist-not-editable": 409,
-    "allowlist-invalid": 409, "allowlist-too-large": 409, "allowlist-busy": 409, "allowlist-not-written": 500,
-    "internal": 500,
+    "no-such-session": 404, "description-changed": 404, "method-not-allowed": 405, "card-changed": 409,
+    "already-answered": 409, "not-answerable": 409, "session-not-connected": 409, "no-gh-switch": 409,
+    "allowlist-changed": 409, "allowlist-not-editable": 409, "allowlist-invalid": 409, "allowlist-too-large": 409,
+    "allowlist-busy": 409, "allowlist-not-written": 500, "internal": 500,
 }
 
 
@@ -260,15 +263,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_header("Origin", f"http://{self.server.host}")
         request = self._read_json_body(BODY_LIMITS.get(self.path, MAX_BODY_BYTES))
         panel = self.server.panel
-        if self.path in BODY_LIMITS and panel.allowlist:
+        if self.path in ("/api/allowlist/check", "/api/allowlist/save") and panel.allowlist:
             call = panel.allowlist.save if self.path == "/api/allowlist/save" else panel.allowlist.check
             return JSON, to_json({"ok": True, **call(request)})
-        writes = {"/api/answer": panel.answer, "/api/later": panel.set_later, "/api/switch": panel.set_switch}
+        writes = {"/api/answer": panel.answer, "/api/later": panel.set_later, "/api/switch": panel.set_switch,
+                  "/api/gh-auto": panel.set_gh_auto, "/api/clear": panel.clear}
         if self.path not in writes:
             raise RequestRefused("not-found")
         with self.server.one_at_a_time:
-            writes[self.path](request)
-        return JSON, to_json({"ok": True})
+            answer = writes[self.path](request)
+        return JSON, to_json({"ok": True, **(answer or {})})
 
     def _check_method(self, method):
         allowed = "GET" if self.path in self.server.page_files else API_METHODS.get(self.path, method)
