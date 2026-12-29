@@ -173,8 +173,9 @@ class PanelServer(ThreadingHTTPServer):
             return
         try:
             super().process_request(request, client_address)
-        except BaseException:
-            # No thread was started, so none gives the place back.
+        except Exception:
+            # No thread was started, so none gives the place back. Not for Ctrl-C: it can come when the thread runs and
+            # gives the place back itself. The second return raised an error in place of Ctrl-C, and the panel went on.
             self._free_connections.release()
             raise
 

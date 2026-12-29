@@ -851,6 +851,26 @@ class ConnectionLimitTest(ServerTestCase):
                 stop.set()
                 dripping.join()
 
+    def test_should_let_ctrl_c_out_when_it_comes_after_the_start_of_the_thread(self):
+        start = threading.Thread.start
+
+        def start_and_end(thread):
+            start(thread)
+            thread.join()
+            raise KeyboardInterrupt
+        ours, theirs = socket.socketpair()
+        theirs.close()
+        with ours, mock.patch.object(threading.Thread, "start", start_and_end), self.assertRaises(KeyboardInterrupt):
+            self.server.process_request(ours, ("127.0.0.1", 0))
+
+    def test_should_give_the_place_back_when_no_thread_can_start(self):
+        ours, theirs = socket.socketpair()
+        failing = mock.patch.object(threading.Thread, "start", side_effect=RuntimeError)
+        with ours, theirs, failing:
+            for _ in range(self.max_connections + 1):
+                with self.assertRaises(RuntimeError):
+                    self.server.process_request(ours, ("127.0.0.1", 0))
+
     def test_should_close_a_connection_over_the_limit_at_once(self):
         held = [socket.create_connection(("127.0.0.1", self.server.server_port), CLIENT_SECONDS) for _ in range(2)]
         try:
