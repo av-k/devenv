@@ -491,7 +491,8 @@ class AllowlistTest(ServerTestCase):
                                        ("/api/allowlist/check", json.dumps(self.content()).encode(), 512 * 1024, None),
                                        ("/api/allowlist/save", json.dumps(self.content()).encode(), 512 * 1024, None)):
             with self.subTest(path=path):
-                self.assertEqual(self.post(path, body.ljust(most + 1)), (400, {"error": "bad-request"}))
+                # The length alone: the server refuses it unread, and a client that still sends can miss the answer.
+                self.assertEqual(self.post(path, b"", Content_Length=str(most + 1)), (400, {"error": "bad-request"}))
                 self.assertEqual(self.post(path, body.ljust(most))[1].get("error"), code)
 
     def test_should_take_the_largest_text_that_a_file_may_have(self):

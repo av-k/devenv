@@ -47,6 +47,8 @@ def list_names(folder, most):
     than `most` is a problem to name, not a list to trust.
     """
     names = []
+    # Without this, a second look through the same descriptor can miss a file made after the first one (tmpfs).
+    os.lseek(folder, 0, os.SEEK_SET)
     # scandir works on a copy of the descriptor that it makes and closes itself.
     with os.scandir(folder) as entries:
         for entry in entries:

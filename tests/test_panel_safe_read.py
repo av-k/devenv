@@ -177,6 +177,16 @@ class ListNamesTest(SafeReadTestCase):
         safe_read.list_names(self.folder, 2)
         self.assertEqual(len(safe_read.list_names(self.folder, 10)[0]), 6)
 
+    @unittest.skipUnless(os.access("/dev/shm", os.W_OK), "needs a folder on tmpfs")
+    def test_should_list_a_file_that_was_made_after_the_last_look(self):
+        # Only some file systems leave it out, tmpfs is one of them.
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as path:
+            folder = safe_read.open_folder(path)
+            self.addCleanup(os.close, folder)
+            for names in (["0"], ["0", "1"]):
+                Path(path, names[-1]).touch()
+                self.assertEqual(safe_read.list_names(folder, 5), (names, False))
+
     def test_should_keep_no_descriptor_open(self):
         before = len(os.listdir("/dev/fd"))
         safe_read.list_names(self.folder, 5)
