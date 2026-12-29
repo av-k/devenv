@@ -5,8 +5,9 @@
 
 It serves the page's files with the headers of the real server, answers GET /api/state with
 tests/fixtures/panel/state-example.json and applies the writes in memory. The allowlist is a real one, in a
-folder that goes away at the end. With --error the next write gets that error code of the API. --left-out says that
-the Conveyor left N items out. Every write is printed with its body.
+folder that goes away at the end; no session gets it, and the result is that of allowlist-apply.json. With --error
+the next write gets that error code of the API. --left-out says that the Conveyor left N items out. Every write is
+printed with its body.
 """
 
 import argparse
@@ -30,6 +31,7 @@ from devenv_panel.units import UNITS  # noqa: E402
 from panel_demo_state import DEMO_ALLOWLIST  # noqa: E402
 
 STATE_FILE = TESTS_DIR / "fixtures" / "panel" / "state-example.json"
+APPLY_FILE = TESTS_DIR / "fixtures" / "panel" / "allowlist-apply.json"
 
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -51,6 +53,10 @@ class ApiError(Exception):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+def show_apply(state, body):
+    state["allowlist_apply"] = {**json.loads(APPLY_FILE.read_text(encoding="utf-8")), "digest": body.get("digest")}
 
 
 def find_card(state, body):
@@ -221,7 +227,8 @@ def make_server(port, lang, static_folder=STATIC_FOLDER, next_error=None, left_o
     server.allowlist = allowlist
     server.allowlist_writes = {} if allowlist is None else {
         "/api/allowlist/check": lambda state, body: allowlist.check(body),
-        "/api/allowlist/save": lambda state, body: allowlist.save(body)}
+        "/api/allowlist/save": lambda state, body: allowlist.save(body),
+        "/api/allowlist/apply": show_apply}
     server.state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     server.state["units"]["conveyor"]["data"]["left_out"] = left_out
     return server

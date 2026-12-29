@@ -318,13 +318,13 @@ echo 'reports.example.com' >> allowlist.txt
 ```
 
 - A line is a host name, an IPv4 address or a block like `203.0.113.0/24`. `#` starts a comment.
-- You can edit your own list [on the owner panel](guides/owner-panel.md#edit-the-allowlist).
+- [On the owner panel](guides/owner-panel.md#edit-the-allowlist) you can edit your own list and give
+  it to open sessions.
 - There are no wildcards: `example.com` does not include `www.example.com`.
 - The filter checks addresses, not names or ports. A site that shares an address with an allowed
   host can be reached too, on every port.
 - If the address of a host changes during a session, the filter rejects the new one. Start the
-  session again. The [network guide](guides/network.md) shows how to allow the address blocks of a
-  service.
+  session again. The [network guide](guides/network.md) shows how to allow address blocks.
 
 **Reach a service on your machine**, for example a development server or a database. Open its port
 for one session:
@@ -615,7 +615,7 @@ failed.
 
 - **DNS can carry data.** The rule for DNS opens port 53 only to the resolvers of the container,
   but a question for any name passes them, past the allowlist. See [SECURITY.md](SECURITY.md).
-- **The allowlist is read once**, at the start of a session. See [Network](#network).
+- **The allowlist is read once**, at the start, unless you press **Apply to open sessions**.
 - **Outgoing IPv6 is closed**, and `--host-port` opens TCP only. When `ip6tables` cannot clear the
   IPv6 rules and there is no way out over IPv6, a session starts with a warning.
 - **A session always has user id 1000.** `DEVENV_UID` does not help. See the

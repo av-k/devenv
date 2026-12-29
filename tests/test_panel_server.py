@@ -28,7 +28,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import allowlist, cards, server, state  # noqa: E402
+from devenv_panel import allowlist, apply, cards, server, state  # noqa: E402
 from devenv_panel.units import UNITS, Unit  # noqa: E402
 from panel_demo_state import HOST_RUN_CARD, PANEL, RECORDER, SLUG, FakeState, write_page_files  # noqa: E402
 import panel_page_stub  # noqa: E402
@@ -76,6 +76,23 @@ def shape(value):
     return "value"
 
 
+def write_docker(folder, script):
+    """A stand-in that runs these lines of sh with the real PATH."""
+    docker = folder / "docker"
+    docker.write_text(f"#!/bin/sh\nPATH={shlex.quote(os.environ['PATH'])}\n{script}\n")
+    docker.chmod(0o755)
+    if not os.access(docker, os.X_OK):
+        raise unittest.SkipTest("no program starts from the temporary folder here (noexec)")
+
+
+def wait_for(is_so):
+    end = time.monotonic() + CLIENT_SECONDS
+    while not is_so():
+        if time.monotonic() > end:
+            raise AssertionError("it does not happen")
+        time.sleep(0.02)
+
+
 class ServerTestCase(unittest.TestCase):
     client_seconds = CLIENT_SECONDS
     connection_seconds = server.CONNECTION_SECONDS
@@ -103,7 +120,7 @@ class ServerTestCase(unittest.TestCase):
         listed = allowlist.Allowlist(str(self.state.allowlist), workspace=str(self.state.workspace),
                                      own_folder=str(self.state.folder), clone_file=str(REPOSITORY / "allowlist.txt"))
         return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru", units=FAKE_UNITS,
-                           allowlist=listed)
+                           allowlist=listed, applier=apply.Applier(listed))
 
     def request(self, method, path, body=None, **headers):
         """Sends the headers of the page, changed by `headers` (with - for _): None leaves one out, a list repeats it.
@@ -593,20 +610,34 @@ class ClearTest(ServerTestCase):
 
 
 class AllowlistTest(ServerTestCase):
-    paths = (("GET", "/api/allowlist"), ("POST", "/api/allowlist/check"), ("POST", "/api/allowlist/save"))
+    paths = (("GET", "/api/allowlist"), ("POST", "/api/allowlist/check"), ("POST", "/api/allowlist/save"),
+             ("POST", "/api/allowlist/apply"))
 
     def content(self, text=f"{LIST_TEXT}new.example.com\n", **changes):
-        return {"text": text, "digest": hashlib.sha256(self.state.allowlist.read_bytes()).hexdigest(), **changes}
+        return {"text": text, "digest": self.digest(), **changes}
+
+    def digest(self):
+        return hashlib.sha256(self.state.allowlist.read_bytes()).hexdigest()
+
+    def use_docker(self, script):
+        """Puts a stand-in for docker on PATH, the only program there."""
+        folder = self.state.root / "bin"
+        folder.mkdir()
+        write_docker(folder, script)
+        changed = mock.patch.dict(os.environ, {"PATH": str(folder)})
+        changed.start()
+        self.addCleanup(changed.stop)
 
     def assert_each(self, status, **headers):
         """Every path of the allowlist refuses these headers, and the file stays as it is."""
         for method, path in self.paths:
-            body = json.dumps(self.content()).encode() if method == "POST" else None
+            content = {"digest": self.digest()} if path == "/api/allowlist/apply" else self.content()
+            body = json.dumps(content).encode() if method == "POST" else None
             if method == "GET" and "Origin" in headers:
                 continue
             with self.subTest(path=path, headers=headers):
                 self.assertEqual(self.request(method, path, body, **headers)[0], status)
-        self.assertEqual(self.state.allowlist.read_text(), LIST_TEXT)
+        self.assertEqual((self.state.allowlist.read_text(), self.server.panel.applier.progress()), (LIST_TEXT, None))
 
     def test_should_refuse_a_request_with_missing_wrong_or_repeated_headers(self):
         port = self.server.server_port
@@ -620,7 +651,8 @@ class AllowlistTest(ServerTestCase):
 
     def test_should_refuse_another_method(self):
         for method, path in (("POST", "/api/allowlist"), ("GET", "/api/allowlist/check"),
-                             ("GET", "/api/allowlist/save"), ("PUT", "/api/allowlist/save"),
+                             ("GET", "/api/allowlist/save"), ("GET", "/api/allowlist/apply"),
+                             ("PUT", "/api/allowlist/save"),
                              ("DELETE", "/api/allowlist")):
             with self.subTest(method=method, path=path):
                 self.assertEqual(self.request(method, path, b"{}" if method == "POST" else None)[0], 405)
@@ -646,12 +678,13 @@ class AllowlistTest(ServerTestCase):
                 self.assertEqual(self.post("/api/allowlist/save", content), (status, {"error": code}))
 
     def test_should_have_a_status_for_every_refusal_of_the_allowlist(self):
-        self.assertLessEqual(set(allowlist.ERROR_CODES), set(server.STATUS_BY_CODE))
+        self.assertLessEqual({*allowlist.ERROR_CODES, *apply.ERROR_CODES}, set(server.STATUS_BY_CODE))
 
     def test_should_take_a_body_up_to_the_limit_of_its_path(self):
         switch = b'{"id": "inbox", "on": true}'
         for path, body, most, code in (("/api/switch", switch, server.MAX_BODY_BYTES, None),
                                        ("/api/later", b"{}", server.MAX_BODY_BYTES, "bad-request"),
+                                       ("/api/allowlist/apply", b"{}", server.MAX_BODY_BYTES, "bad-request"),
                                        ("/api/allowlist/check", json.dumps(self.content()).encode(), 512 * 1024, None),
                                        ("/api/allowlist/save", json.dumps(self.content()).encode(), 512 * 1024, None)):
             with self.subTest(path=path):
@@ -678,12 +711,39 @@ class AllowlistTest(ServerTestCase):
         saving.join(CLIENT_SECONDS)
         self.assertEqual(answers[0][0], 200)
 
+    def test_should_answer_an_apply_at_once_and_show_in_the_state_how_it_goes(self):
+        started, may_end = self.state.root / "started", self.state.root / "may-end"
+        self.addCleanup(may_end.touch)
+        self.use_docker(f"touch {started}; until [ -e {may_end} ]; do sleep 0.05; done")
+        self.assertIsNone(self.read_state()["allowlist_apply"])
+        shown = self.read_state()["allowlist"]["digest"]
+        self.assertEqual(self.post("/api/allowlist/apply", {"digest": shown}), (200, {"ok": True}))
+        wait_for(started.exists)
+        # The list and the questions stay in use while docker works.
+        self.assertEqual(self.post("/api/answer", {**self.put_card(), "choice": 1}), (200, {"ok": True}))
+        self.assertEqual(self.post("/api/allowlist/save", self.content())[0], 200)
+        running = self.read_state()
+        self.assertEqual((running["allowlist_apply"]["digest"], running["allowlist_apply"]["over"]), (shown, None))
+        self.assertNotEqual(running["allowlist"]["digest"], shown)
+        second = self.post("/api/allowlist/apply", {"digest": self.digest()})
+        self.assertEqual(second, (409, {"error": "apply-running"}))
+        may_end.touch()
+        wait_for(lambda: self.read_state()["allowlist_apply"]["over"])
+        self.assertEqual(self.read_state()["allowlist_apply"]["sessions"], [])
+
+    def test_should_refuse_to_apply_a_list_that_the_page_does_not_show(self):
+        for status, code, content in ((409, "allowlist-changed", {"digest": "0" * 64}),
+                                      (400, "bad-request", {"digest": self.digest(), "list": LIST_TEXT})):
+            with self.subTest(code=code):
+                self.assertEqual(self.post("/api/allowlist/apply", content), (status, {"error": code}))
+
     def test_should_have_no_such_path_without_an_allowlist(self):
-        self.server.panel.allowlist = None
+        self.server.panel.allowlist = self.server.panel.applier = None
         for method, path in self.paths:
             with self.subTest(path=path):
                 self.assertEqual(self.request(method, path, b"{}" if method == "POST" else None)[0], 404)
         self.assertIsNone(self.read_state()["allowlist"])
+        self.assertIsNone(self.read_state()["allowlist_apply"])
 
 
 class SlowClientTest(ServerTestCase):
@@ -908,6 +968,7 @@ class ProgramTest(unittest.TestCase):
         (folder / "devenv_panel").mkdir(parents=True)
         shutil.copy(PANEL, folder)
         shutil.copy(RECORDER, folder)
+        shutil.copy(PANEL.parent / "apply-allowlist.sh", folder)
         for module in (PANEL.parent / "devenv_panel").glob("*.py"):
             shutil.copy(module, folder / "devenv_panel")
         write_page_files(folder / "devenv_panel" / "static", UNITS)
@@ -1086,7 +1147,8 @@ class ProgramTest(unittest.TestCase):
             with self.subTest(path=path):
                 process, *page = self.start(allowlist=path)
                 self.assertEqual(self.state_of(*page)["allowlist"],
-                                 {"path": str(path), "reason": reason, "lines_on": None, "changed": None})
+                                 {"path": str(path), "reason": reason, "digest": None, "lines_on": None,
+                                  "changed": None})
                 self.assertEqual(self.stop(process), "")
 
     def test_should_know_the_list_of_its_own_clone_and_of_its_project(self):
@@ -1115,6 +1177,25 @@ class ProgramTest(unittest.TestCase):
         log = self.stop(process)
         files = [path.read_text() for path in self.root.rglob("*") if path.is_file()]
         self.assertNotIn(token, "".join([log, *files]))
+
+    def test_should_end_at_the_first_ctrl_c_while_it_applies_the_allowlist(self):
+        folder, listed, started = self.root / "bin", self.root / "own.txt", self.root / "started"
+        folder.mkdir()
+        # It ends by itself soon after the test.
+        write_docker(folder, f"touch {started}; exec sleep {REFUSAL_SECONDS}")
+        listed.write_text(LIST_TEXT)
+        with mock.patch.dict(os.environ, {"PATH": str(folder)}):
+            process, address, token = self.start(allowlist=listed)
+        body = json.dumps({"digest": hashlib.sha256(listed.read_bytes()).hexdigest()}).encode()
+        connection = http.client.HTTPConnection(address.partition("//")[2], timeout=CLIENT_SECONDS)
+        with contextlib.closing(connection):
+            connection.request("POST", "/api/allowlist/apply", body, {
+                "Origin": address, "Content-Type": "application/json", "X-Devenv-Panel-Token": token})
+            self.assertEqual(connection.getresponse().status, 200)
+        wait_for(started.exists)
+        began = time.monotonic()
+        self.assertEqual((self.stop(process), process.returncode), ("", 0))
+        self.assertLess(time.monotonic() - began, WAIT_SECONDS)
 
     def test_should_end_cleanly_at_ctrl_c(self):
         process, _, _ = self.start()

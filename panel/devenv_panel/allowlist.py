@@ -111,7 +111,7 @@ class Allowlist:
     """
 
     def __init__(self, path, *, workspace, own_folder, clone_file, now=utc_now):
-        self._path = path
+        self.path = path
         self._folder_path, name = os.path.split(path)
         # Without a name, as in "lists/", the path names a folder.
         self._name = name or "."
@@ -124,15 +124,15 @@ class Allowlist:
         """For the state object. The page asks every two seconds, so the text is not in it."""
         file = self._look()
         text = file.text
-        return {"path": self._path, "reason": file.reason, "lines_on": None if text is None else _lines_on(text),
-                "changed": _changed_at(file.status)}
+        return {"path": self.path, "reason": file.reason, "digest": file.digest,
+                "lines_on": None if text is None else _lines_on(text), "changed": _changed_at(file.status)}
 
     def read(self):
         """The whole file, for the dialog."""
         file = self._look()
         text = file.text
         return {
-            "path": self._path,
+            "path": self.path,
             "copies": os.path.join(self._own_folder, *COPIES_FOLDER),
             "reason": file.reason,
             "digest": file.digest,
@@ -167,6 +167,17 @@ class Allowlist:
                   file=sys.stderr, flush=True)
             raise RequestRefused("allowlist-not-written") from None
         return {"digest": _digest(content), "copy": copy}
+
+    def text_to_apply(self, digest):
+        """The text for the sessions that are open. Every line counts as a new one here: what stands in the file by hand
+        was never checked. Raises RequestRefused."""
+        if not isinstance(digest, str) or not cards.DIGEST_PATTERN.fullmatch(digest):
+            raise RequestRefused("bad-request")
+        file = self._look()
+        _check_is_shown_one(file, digest)
+        if any(problem["level"] == "error" for problem in compare("", file.text)["problems"]):
+            raise RequestRefused("allowlist-invalid")
+        return file.text
 
     def _replace(self, folder, file, content):
         """Returns the path of the copy of the old content."""
@@ -216,7 +227,7 @@ class Allowlist:
         return opened(os.open(self._folder_path, FOLDER_FLAGS))
 
     def _look(self):
-        if not os.path.isabs(self._path):
+        if not os.path.isabs(self.path):
             return _File("not-a-full-path")
         try:
             with self._opened_folder() as folder:
@@ -272,6 +283,11 @@ class Allowlist:
 def filter_value(line):
     """What init-firewall.sh reads from a line: a name, an address or a range, or '' when the line opens nothing."""
     return line.partition("#")[0].translate({ord(character): None for character in WHITE_SPACE})
+
+
+def entries_of(text):
+    """What the filter reads from the text, in the order of the lines."""
+    return [value for value in map(filter_value, _lines(text)) if value]
 
 
 def compare(old_text, new_text):
@@ -446,7 +462,7 @@ def _lines(text):
 
 
 def _lines_on(text):
-    return sum(1 for line in _lines(text) if filter_value(line))
+    return len(entries_of(text))
 
 
 def _checked_request(request):

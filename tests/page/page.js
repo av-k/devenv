@@ -28,7 +28,8 @@ const API_METHODS = {
   '/api/clear': 'POST',
   '/api/allowlist': 'GET',
   '/api/allowlist/check': 'POST',
-  '/api/allowlist/save': 'POST'
+  '/api/allowlist/save': 'POST',
+  '/api/allowlist/apply': 'POST'
 };
 const TOKEN_HEADER = 'x-devenv-panel-token';
 const MOST_BODY_BYTES = 16 * 1024;
@@ -91,7 +92,7 @@ function isJsonObject(text) {
 }
 
 function mostBodyBytes(address) {
-  if (address.startsWith('/api/allowlist/')) return MOST_ALLOWLIST_BODY_BYTES;
+  if (['/api/allowlist/check', '/api/allowlist/save'].includes(address)) return MOST_ALLOWLIST_BODY_BYTES;
   return address === '/api/clear' ? MOST_CLEAR_BODY_BYTES : MOST_BODY_BYTES;
 }
 

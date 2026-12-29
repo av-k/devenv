@@ -43,7 +43,8 @@
       allowlistChanged: 'last change: {time}',
       allowlistEdit: 'Edit',
       allowlistView: 'View',
-      allowlistCounts: 'A change counts for new sessions that use this file. Running sessions keep the list they started with.',
+      allowlistCounts: 'A change counts for new sessions that use this file. Open sessions keep their list until you press “Apply to open sessions” on this tab.',
+      allowlistCountsNew: 'A change of the file counts for new sessions that use it. Open sessions keep the list that they have.',
       allowlistCopies: 'Before each save the old text goes to this folder, which keeps the newest 10:',
       allowlistOwnFile: 'To edit a list here, copy it to a folder outside the clone and your projects. Set `DEVENV_ALLOWLIST_FILE` in `.env.local` to the full path of the copy. Then start the panel again.',
       address: 'Add an address',
@@ -69,8 +70,8 @@
       checkedBad: '✗ Correct the errors below, then check again.',
       checkedGood: '✓ Checked. Nothing is saved yet: look at the changes, then save.',
       savingNow: 'The text that you checked is being saved.',
-      savedCopy: '✓ Saved. New sessions that use this file get this list. The old text is in {path}',
-      savedNoAnswer: '✓ Saved: the panel did not respond, but the file holds the text that you sent. New sessions that use this file get this list.',
+      savedCopy: '✓ Saved. New sessions that use this file get this list. For the open ones, close this window and press “Apply to open sessions”. The old text is in {path}',
+      savedNoAnswer: '✓ Saved: the panel did not respond, but the file holds the text that you sent. New sessions that use this file get this list. For the open ones, close this window and press “Apply to open sessions”.',
       readingAgain: 'The panel did not respond. The page reads the file again to see whether your text is saved.',
       saveUnknown: '! The panel did not respond, so it is not known whether your text is saved. Copy your text, close this window and open it again: it then shows the file as it is.',
       noAccess: '! The panel does not accept this page any more: it was probably started again. Your text is still here. Copy it. Then open the address that `devenv panel` printed: in this same browser tab, and with the same port, the window and the text stay.',
@@ -87,6 +88,44 @@
       filterReads: 'The filter reads:',
       emptyLine: '(empty line)',
       changedLine: 'line {n}',
+
+      apply: 'Apply to open sessions',
+      applyWhat: 'For all open sessions that use this file, in every project. A connection that is open already goes on until it ends.',
+      applyAsk: '! The list opens local networks or very wide ranges. Should the open sessions get these entries too?',
+      applyWide: 'Apply with these entries',
+      applyNot: 'Do not apply',
+      applyReading: 'The panel is reading the file…',
+      applyRunning: 'The panel is applying the list…',
+      applyNone: 'No open session uses this file.',
+      applyDone: 'Applied: {n} of {all} ({time}).',
+      applyLeft: 'Left out, because no address was found: {names}',
+      applyOthers: 'Other open sessions: {n}. They use another list, or the panel cannot tell which one, so nothing is changed there.',
+      applyChanged: '! The file has changed since then. Press “Apply to open sessions” again.',
+      applyOutcomes: {
+        waiting: 'waiting',
+        running: '… being applied',
+        applied: '✓ applied, entries: {n}',
+        open: 'runs without the filter, so there is nothing to apply',
+        'no-filter': '! not applied: the session has no filter, or it is still starting. Press again in a minute.',
+        busy: '! not applied: another panel is applying a list there. Press again. The old list stays until then.',
+        slow: '! not applied: to look up the names took too long. The old list stays.',
+        nothing: '! not applied: no entry could be used. DNS may not work there. The old list stays.',
+        failed: '! not applied: the list could not be put in place. The old one stays.',
+        unclear: '! no clear answer: the session has the old list or the new one, or it has ended. Press again.'
+      },
+      applyProblems: {
+        'no-docker': '! The panel does not find `docker` on its `PATH`, so nothing is applied.',
+        'docker-silent': '! Docker did not respond, so nothing is applied. Check that it runs, then press again.',
+        failed: '! The panel had an error, so the list may not be applied everywhere. Its terminal says where. Press again.'
+      },
+      applyErrors: {
+        'no-answer': '! The panel did not respond. If it applies the list, this place shows it once the panel responds again.',
+        'not-found': '! This panel was started without an allowlist. Start it with `devenv panel`.',
+        'allowlist-changed': '! The file has just changed, so nothing is applied. Look at it, then press again.',
+        'allowlist-not-editable': '! The file cannot be edited here any more, so nothing is applied.',
+        'allowlist-invalid': '! The file has a line with an error, or no line is switched on, so nothing is applied. Press “Edit” to see and correct it.',
+        'apply-running': '! The panel is still applying the list. Wait for the end, then press again.'
+      },
 
       allowlistReasons: {
         'not-a-full-path': 'The path is not a full path. Set `DEVENV_ALLOWLIST_FILE` to a path that starts with `/`.',
@@ -208,7 +247,8 @@
       allowlistChanged: 'последнее изменение: {time}',
       allowlistEdit: 'Изменить',
       allowlistView: 'Посмотреть',
-      allowlistCounts: 'Изменение действует для новых сессий, которые берут этот файл. Запущенные сессии работают со списком, с которым начали.',
+      allowlistCounts: 'Изменение действует для новых сессий, которые берут этот файл. Открытые сессии работают с прежним списком, пока вы не нажмёте «Применить к открытым сессиям» на этой вкладке.',
+      allowlistCountsNew: 'Изменение файла действует для новых сессий, которые его берут. Открытые сессии работают со своим прежним списком.',
       allowlistCopies: 'Перед каждым сохранением прежний текст попадает в эту папку, в ней остаются 10 последних:',
       allowlistOwnFile: 'Чтобы менять список здесь, скопируйте его в папку вне клона и ваших проектов. В `.env.local` укажите в `DEVENV_ALLOWLIST_FILE` полный путь к копии. Затем запустите пульт заново.',
       address: 'Добавить адрес',
@@ -234,8 +274,8 @@
       checkedBad: '✗ Исправьте ошибки ниже и проверьте снова.',
       checkedGood: '✓ Проверено. Ещё ничего не сохранено: посмотрите изменения и сохраните.',
       savingNow: 'Проверенный текст сохраняется.',
-      savedCopy: '✓ Сохранено. Новые сессии, которые берут этот файл, получат этот список. Прежний текст: {path}',
-      savedNoAnswer: '✓ Сохранено: пульт не откликнулся, но в файле тот текст, который вы отправили. Новые сессии, которые берут этот файл, получат этот список.',
+      savedCopy: '✓ Сохранено. Новые сессии, которые берут этот файл, получат этот список. Для открытых закройте окно и нажмите «Применить к открытым сессиям». Прежний текст: {path}',
+      savedNoAnswer: '✓ Сохранено: пульт не откликнулся, но в файле тот текст, который вы отправили. Новые сессии, которые берут этот файл, получат этот список. Для открытых закройте окно и нажмите «Применить к открытым сессиям».',
       readingAgain: 'Пульт не откликнулся. Страница перечитывает файл, чтобы узнать, сохранён ли текст.',
       saveUnknown: '! Пульт не откликнулся, поэтому неизвестно, сохранён ли текст. Скопируйте свой текст, закройте окно и откройте снова: в нём будет файл как он есть.',
       noAccess: '! Пульт больше не принимает эту страницу: скорее всего, его запустили заново. Ваш текст остался здесь. Скопируйте его. Затем откройте адрес, который напечатала команда `devenv panel`: в этой же вкладке браузера и с тем же портом окно и текст сохранятся.',
@@ -252,6 +292,44 @@
       filterReads: 'Фильтр прочитает:',
       emptyLine: '(пустая строка)',
       changedLine: 'строка {n}',
+
+      apply: 'Применить к открытым сессиям',
+      applyWhat: 'Для всех открытых сессий, которые берут этот файл, во всех проектах. Уже открытое соединение работает, пока не закроется.',
+      applyAsk: '! Список открывает локальные сети или очень широкие диапазоны. Передать эти записи и открытым сессиям?',
+      applyWide: 'Применить с этими записями',
+      applyNot: 'Не применять',
+      applyReading: 'Пульт читает файл…',
+      applyRunning: 'Пульт применяет список…',
+      applyNone: 'Этот файл не использует ни одна открытая сессия.',
+      applyDone: 'Применено: {n} из {all} ({time}).',
+      applyLeft: 'Пропущено, адрес не найден: {names}',
+      applyOthers: 'Других открытых сессий: {n}. У них другой список, или пульт не может определить какой, поэтому там ничего не изменено.',
+      applyChanged: '! С тех пор файл изменился. Нажмите «Применить к открытым сессиям» ещё раз.',
+      applyOutcomes: {
+        waiting: 'ожидает',
+        running: '… применяется',
+        applied: '✓ применено, записей: {n}',
+        open: 'работает без фильтра, применять нечего',
+        'no-filter': '! не применено: у сессии нет фильтра, или она ещё запускается. Нажмите ещё раз через минуту.',
+        busy: '! не применено: там сейчас применяет список другой пульт. Нажмите ещё раз. До тех пор действует прежний список.',
+        slow: '! не применено: поиск адресов занял слишком много времени. Действует прежний список.',
+        nothing: '! не применено: ни одна запись не подошла. Возможно, там не работает DNS. Действует прежний список.',
+        failed: '! не применено: список не удалось установить. Действует прежний.',
+        unclear: '! нет ясного ответа: у сессии прежний список или новый, либо она уже закрыта. Нажмите ещё раз.'
+      },
+      applyProblems: {
+        'no-docker': '! Пульт не находит `docker` в своём `PATH`, поэтому ничего не применено.',
+        'docker-silent': '! Docker не ответил, поэтому ничего не применено. Проверьте, что он работает, и нажмите ещё раз.',
+        failed: '! В пульте произошла ошибка, список мог примениться не везде. Где именно ошибка, видно в терминале пульта. Нажмите ещё раз.'
+      },
+      applyErrors: {
+        'no-answer': '! Пульт не откликнулся. Если он применяет список, это будет видно здесь, когда он снова ответит.',
+        'not-found': '! Этот пульт запущен без списка адресов. Запустите его командой `devenv panel`.',
+        'allowlist-changed': '! Файл только что изменился, поэтому ничего не применено. Посмотрите его и нажмите ещё раз.',
+        'allowlist-not-editable': '! Файл больше нельзя менять здесь, поэтому ничего не применено.',
+        'allowlist-invalid': '! В файле есть строка с ошибкой, или в нём нет включённых строк, поэтому ничего не применено. Нажмите «Изменить», чтобы увидеть и исправить это.',
+        'apply-running': '! Пульт ещё применяет список. Дождитесь конца и нажмите ещё раз.'
+      },
 
       allowlistReasons: {
         'not-a-full-path': 'Это не полный путь. Укажите в `DEVENV_ALLOWLIST_FILE` путь, который начинается с `/`.',
@@ -351,6 +429,10 @@
   const REASONS_FOR_A_COPY = ['file-of-the-clone', 'inside-project'];
   // Of each list in the dialog. A file of 128 KiB can have 131 072 lines, and no browser takes that many nodes at once.
   const MOST_SHOWN_ITEMS = 500;
+  // The outcomes of a session that need nothing from the owner. Every other one is a failure.
+  const OUTCOME_CLASSES = { waiting: 'note', running: 'note', open: 'note', applied: 'ok' };
+  const RANGE_WARNINGS = ['local-network', 'wide-range'];
+  const MOST_NAMED_RANGES = 20;
   // # --- title ---, and a row of dashes alone is no title
   const HEADING = /^#(?=.*[^-\s])[ \t]*-{3}[ \t]*(\S(?:.*\S)?)[ \t]*-{3}[ \t]*$/;
   const LOST_PLACE = 'lost';
@@ -376,6 +458,13 @@
     message: null, // {key, values, isBad} with the key of a text, or {code} with an error code
     isAsking: false // whether the question about the unsaved changes is in view
   };
+  // The press on "Apply to open sessions", until the panel has taken it. How it goes then is in the state.
+  const applying = {
+    isReading: false, // whether the file is read for its wide ranges
+    asking: null, // {digest, entries} while the question about them is in view
+    code: '', // the error code of the last press
+    runBefore: null // when the run that the page knew at the last press had started
+  };
 
   function t(key, values) {
     return panel.t(key, values);
@@ -390,6 +479,7 @@
     if (!nodes) nodes = addNodes(root);
     showStaticTexts();
     showAllowlist();
+    showApply();
     showGhBox();
     showEditor();
     const known = (entry && entry.data) || addonsFromSwitches();
@@ -440,11 +530,20 @@
     const noticesTitle = el('h2', 'section');
     noticesTitle.tabIndex = -1;
     const notices = el('ul', 'plain-list');
-    const allowlist = el('div', 'box allowlist');
+    const listFacts = el('div');
+    const applyControls = el('div', 'allowlist-apply');
+    const applyMessage = el('p');
+    applyMessage.setAttribute('role', 'status');
+    applyMessage.setAttribute('aria-live', 'polite');
+    const applyDetails = el('div', 'allowlist-applied');
+    const allowlist = el('div', 'box allowlist', listFacts, applyControls, applyMessage, applyDetails);
     const gh = el('div', 'box gh');
     const dialog = editorNodes();
     root.append(allowlist, gh, table, status, explanation, noticesTitle, notices, dialog.dialog);
-    return { head, rows, status, explanation, noticesTitle, notices, allowlist, gh, ...dialog };
+    return {
+      head, rows, status, explanation, noticesTitle, notices, allowlist, listFacts, applyControls, applyMessage,
+      applyDetails, gh, ...dialog
+    };
   }
 
   function showStaticTexts() {
@@ -702,7 +801,7 @@
   function showAllowlist() {
     const summary = panel.state().allowlist || null;
     nodes.allowlist.hidden = !summary;
-    renderWhenChanged(nodes.allowlist, summary, () => summary ? allowlistBlock(summary) : []);
+    renderWhenChanged(nodes.listFacts, summary, () => summary ? allowlistBlock(summary) : []);
   }
 
   function allowlistBlock({ path, reason, lines_on: linesOn, changed }) {
@@ -718,6 +817,122 @@
       reason ? el('p', 'warn', ...reasonText(reason)) : null,
       button('', 'allowlist-open', openEditor, t(reason ? 'allowlistView' : 'allowlistEdit'))
     ];
+  }
+
+  /* The allowlist on its way to the open sessions. The panel gives it to them, and the state says how that goes. */
+
+  function showApply() {
+    const { allowlist: summary, allowlist_apply: run } = panel.state();
+    const canApply = Boolean(summary) && !summary.reason;
+    const isRunning = Boolean(run) && run.over === null;
+    // The question is about the file that was read for it.
+    if (applying.asking && !(canApply && applying.asking.digest === summary.digest)) applying.asking = null;
+    if (applying.code === 'apply-running' && !isRunning) applying.code = '';
+    // The panel had taken the press, only its answer was lost.
+    if (applying.code === 'no-answer' && run && run.started !== applying.runBefore) applying.code = '';
+    renderWhenChanged(nodes.applyControls, [canApply, isRunning || applying.isReading], () =>
+      canApply ? [applyButton(isRunning || applying.isReading), el('p', 'note', t('applyWhat'))] : []);
+    const { text, isBad } = applyMessage(run, isRunning);
+    renderWhenChanged(nodes.applyMessage, text, () => withCode(text));
+    nodes.applyMessage.classList.toggle('bad', Boolean(isBad));
+    const isOld = Boolean(run && summary) && !isRunning && run.digest !== summary.digest;
+    renderWhenChanged(nodes.applyDetails, [applying.asking, run, isOld], () => [
+      ...(applying.asking ? applyQuestion(applying.asking) : []),
+      ...(run ? applyResult(run, isOld) : [])
+    ]);
+  }
+
+  // Not `disabled`, which would take the focus away for the whole run.
+  function applyButton(isLocked) {
+    const control = button('', 'allowlist-apply', () => { if (!isLocked) pressApply(); }, t('apply'));
+    control.setAttribute('aria-disabled', String(isLocked));
+    return control;
+  }
+
+  function applyMessage(run, isRunning) {
+    const { code, asking, isReading } = applying;
+    if (code) return { text: applyError(code), isBad: true };
+    if (asking) return { text: t('applyAsk'), isBad: true };
+    if (isReading) return { text: t('applyReading') };
+    if (isRunning) return { text: t('applyRunning') };
+    if (!run) return { text: '' };
+    if (run.problem) return { text: lookUp(panel.table('applyProblems'), run.problem), isBad: true };
+    if (!run.sessions.length) return { text: t('applyNone') };
+    const done = run.sessions.filter(({ outcome }) => outcome === 'applied').length;
+    return { text: t('applyDone', { n: done, all: run.sessions.length, time: clockTime(run.over) }) };
+  }
+
+  function applyError(code) {
+    return lookUp(panel.table('applyErrors'), code, lookUp(panel.table('errors'), code, t('failed', { code })));
+  }
+
+  function applyQuestion({ digest, entries }) {
+    const named = entries.slice(0, MOST_NAMED_RANGES);
+    const more = entries.length - named.length;
+    const accept = () => {
+      dropQuestion();
+      sendApply(digest);
+    };
+    return [
+      el('p', '', ...named.flatMap((entry, index) => [index ? ', ' : '', el('code', '', entry)]),
+        more > 0 ? ` ${t('andMore', { n: more })}` : ''),
+      el('div', 'actions',
+        button('', 'allowlist-apply-wide', accept, t('applyWide')),
+        button('', 'allowlist-apply-not', dropQuestion, t('applyNot')))
+    ];
+  }
+
+  function applyResult({ sessions, others, over }, isOld) {
+    return [
+      sessions.length ? el('ul', 'plain-list', ...sessions.map(applyItem)) : null,
+      over && others ? el('p', 'note', t('applyOthers', { n: others })) : null,
+      isOld ? el('p', 'warn', t('applyChanged')) : null
+    ];
+  }
+
+  function applyItem({ name, outcome, entries, left, left_count: leftCount }) {
+    const words = fill(lookUp(panel.table('applyOutcomes'), outcome), { n: entries });
+    const more = leftCount - left.length;
+    const names = `${left.join(', ')}${more > 0 ? ` ${t('andMore', { n: more })}` : ''}`;
+    return el('li', '',
+      el('code', '', name), ' · ', el('span', lookUp(OUTCOME_CLASSES, outcome, 'bad'), words),
+      leftCount ? el('div', 'warn', t('applyLeft', { names })) : null);
+  }
+
+  // The state has no lines of the file, so the page reads it first to ask about the wide ranges in it.
+  function pressApply() {
+    const { allowlist: { digest }, allowlist_apply: run } = panel.state();
+    Object.assign(applying, { isReading: true, asking: null, code: '', runBefore: run && run.started });
+    panel.read('/api/allowlist', (code, answer) => {
+      applying.isReading = false;
+      const entries = code ? [] : wideEntries(answer.problems);
+      if (code) applying.code = code === 'forbidden' ? '' : code;
+      else if (answer.digest !== digest) applying.code = 'allowlist-changed';
+      else if (entries.length) applying.asking = { digest, entries };
+      else sendApply(digest);
+    });
+    panel.redraw();
+  }
+
+  // One entry can have both warnings.
+  function wideEntries(problems) {
+    const lines = problems.filter(({ code }) => RANGE_WARNINGS.includes(code)).map(({ text }) => text);
+    return [...new Set(lines.map((text) => text.split('#')[0].trim()))];
+  }
+
+  // The pressed button goes with the question, so the focus goes back to the one that asked.
+  function dropQuestion() {
+    applying.asking = null;
+    panel.redraw();
+    nodeByFocusKey(nodes.applyControls, 'allowlist-apply').focus({ preventScroll: true });
+  }
+
+  function sendApply(digest) {
+    const isSent = panel.write('allowlist-apply', '/api/allowlist/apply', { digest }, (code) => {
+      applying.code = code === 'forbidden' ? '' : code;
+    });
+    applying.code = isSent ? '' : 'busy';
+    panel.redraw();
   }
 
   // With the year: such a list can stay as it is for a long time.
@@ -1027,7 +1242,7 @@
   function fileParts({ path, copies, reason }) {
     return [
       el('p', '', el('code', '', path)),
-      el('p', 'note', t('allowlistCounts')),
+      el('p', 'note', t(reason ? 'allowlistCountsNew' : 'allowlistCounts')),
       reason ? el('p', 'callout warn', ...reasonText(reason)) : null,
       REASONS_FOR_A_COPY.includes(reason) ? el('p', 'note', ...withCode(t('allowlistOwnFile'))) : null,
       reason ? null : el('p', 'note', t('allowlistCopies'), ' ', el('code', '', copies))

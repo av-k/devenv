@@ -137,7 +137,7 @@
               '`panel-addon switch ID`: reads the switch.',
               '`panel-addon report ID STATE [SUMMARY]`: reports to the panel.'
             ],
-            'The block “Allowed hosts” shows the list of hosts that the sessions may reach. “Edit” opens the whole file as one text. “Save” works only after a check without errors. New sessions get the new list; running ones keep the old one. A session cannot change the list.',
+            'The block “Allowed hosts” shows the list of hosts that the sessions may reach. “Edit” opens the whole file as one text. “Save” works only after a check without errors. New sessions get the new list. Open ones get it when you press “Apply to open sessions”. A session cannot change the list.',
             'The block “GitHub without questions” has the same switch as the tab Activity, for all connected sessions in one place. A session without the switch says why. A lost session stands there while its permission is there. What the switch lets out stands under “Activity” in this help.',
             'A notice tells you about a file that the panel refused, or about a limit that was reached. It names the file and the reason. It never shows a value from the file.'
           ]
@@ -306,7 +306,7 @@
               '`panel-addon switch ID`: читает переключатель.',
               '`panel-addon report ID STATE [SUMMARY]`: сообщает на пульт.'
             ],
-            'Блок «Разрешённые адреса» показывает список адресов, к которым сессиям можно обращаться. «Изменить» открывает весь файл одним текстом. «Сохранить» работает только после проверки без ошибок. Новые сессии получат новый список, запущенные останутся со старым. Сессия изменить список не может.',
+            'Блок «Разрешённые адреса» показывает список адресов, к которым сессиям можно обращаться. «Изменить» открывает весь файл одним текстом. «Сохранить» работает только после проверки без ошибок. Новые сессии получат новый список, а открытые — когда вы нажмёте «Применить к открытым сессиям». Сессия изменить список не может.',
             'Блок «GitHub без вопросов» — тот же переключатель, что и на вкладке «Активность», для всех подключённых сессий в одном месте. Если у сессии его нет, там сказано почему. Сессия, связь с которой потеряна, стоит там, пока действует её разрешение. Что уходит без вопроса, описано в этой справке в разделе «Активность».',
             'Замечание говорит о файле, который пульт не принял, или о достигнутом пределе. В нём есть имя файла и причина. Значений из файла в нём не бывает.'
           ]

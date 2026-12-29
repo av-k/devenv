@@ -1,9 +1,9 @@
 """The HTTP server of the owner panel: the page, its files and the API.
 
-An answer steers an agent session, and a saved allowlist opens the network for all of them. So a request must come from
-the page that the owner opened: every call of the API carries the token of this run, `Host` is the address of this
-server (a page of another site that points its own name at 127.0.0.1 has another one), and a write carries the page's
-`Origin`.
+An answer steers an agent session, and the allowlist opens the network for all of them, also for the open ones. So a
+request must come from the page that the owner opened: every call of the API carries the token of this run, `Host` is
+the address of this server (a page of another site that points its own name at 127.0.0.1 has another one), and a write
+carries the page's `Origin`.
 """
 
 import hmac
@@ -59,7 +59,8 @@ CORE_FILES = {
 API_PREFIX = "/api/"
 API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST",
                "/api/gh-auto": "POST", "/api/clear": "POST",
-               "/api/allowlist": "GET", "/api/allowlist/check": "POST", "/api/allowlist/save": "POST"}
+               "/api/allowlist": "GET", "/api/allowlist/check": "POST", "/api/allowlist/save": "POST",
+               "/api/allowlist/apply": "POST"}
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -74,7 +75,7 @@ STATUS_BY_CODE = {
     "no-such-session": 404, "description-changed": 404, "method-not-allowed": 405, "card-changed": 409,
     "already-answered": 409, "not-answerable": 409, "session-not-connected": 409, "no-gh-switch": 409,
     "allowlist-changed": 409, "allowlist-not-editable": 409, "allowlist-invalid": 409, "allowlist-too-large": 409,
-    "allowlist-busy": 409, "allowlist-not-written": 500, "internal": 500,
+    "allowlist-busy": 409, "apply-running": 409, "allowlist-not-written": 500, "internal": 500,
 }
 
 
@@ -146,8 +147,8 @@ class PanelServer(ThreadingHTTPServer):
     """Every connection has a thread of its own: a browser keeps spare connections open, and with one thread a
     connection that sends nothing held every other request until its time was over. The panel's own folder is still
     read and written by one request at a time (`one_at_a_time`), so two writes cannot mix; the units are read
-    outside that lock, and the allowlist has a lock of its own. `port` 0 takes a free one. Raises ValueError for a page
-    that is not complete.
+    outside that lock, and the allowlist and its way to the open sessions have locks of their own. `port` 0 takes a
+    free one. Raises ValueError for a page that is not complete.
     """
 
     # Another panel on the same port must fail, not share it.
@@ -267,6 +268,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path in ("/api/allowlist/check", "/api/allowlist/save") and panel.allowlist:
             call = panel.allowlist.save if self.path == "/api/allowlist/save" else panel.allowlist.check
             return JSON, to_json({"ok": True, **call(request)})
+        if self.path == "/api/allowlist/apply" and panel.applier:
+            panel.applier.start(request)
+            return JSON, to_json({"ok": True})
         writes = {"/api/answer": panel.answer, "/api/later": panel.set_later, "/api/switch": panel.set_switch,
                   "/api/gh-auto": panel.set_gh_auto, "/api/clear": panel.clear}
         if self.path not in writes:

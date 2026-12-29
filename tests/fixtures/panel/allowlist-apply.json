@@ -1,0 +1,12 @@
+{
+  "digest": "3f1c0a5be2d94786a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+  "started": "2026-12-24T12:29:40Z",
+  "over": "2026-12-24T12:29:43Z",
+  "problem": null,
+  "others": 1,
+  "sessions": [
+    {"name": "devenv-reports-5e6f7a8b-codex-1", "outcome": "no-filter", "entries": null, "left": [], "left_count": 0},
+    {"name": "devenv-shop-1a2b3c4d-claude-1", "outcome": "applied", "entries": 3, "left": ["old.example.com"],
+     "left_count": 1}
+  ]
+}

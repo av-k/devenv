@@ -129,11 +129,13 @@ class Panel:
     """
 
     def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, recorder=None, allowlist=None,
-                 now=utc_now):
+                 applier=None, now=utc_now):
         """`recorder`: the words that start devenv-host-run. Without them the host command is the plain template.
-        `allowlist`: an `Allowlist`, which the server also asks for the text. Without it the page shows none."""
+        `allowlist`: an `Allowlist`, which the server also asks for the text. Without it the page shows none.
+        `applier`: an `Applier` for it, which the server asks to give the list to the open sessions."""
         self.lang = lang
         self.allowlist = allowlist
+        self.applier = applier
         self._folder = folder
         self._workspace = workspace
         self._host_run = host_run
@@ -182,6 +184,7 @@ class Panel:
             "described": described,
             "host_run_configured": self._host_run is not None,
             "allowlist": self.allowlist and self.allowlist.summary(),
+            "allowlist_apply": self.applier and self.applier.progress(),
             "sessions": [start.session_entry() for start in shown],
             "cards": entries,
             "recent": recent,

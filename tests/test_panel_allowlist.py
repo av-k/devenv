@@ -226,7 +226,8 @@ class ReadTest(FileTestCase):
     def test_should_give_a_summary_without_the_text(self):
         os.utime(self.file, (0, 1766000000))
         self.assertEqual(self.allowlist().summary(), {
-            "path": str(self.file), "reason": None, "lines_on": 2, "changed": "2025-12-17T19:33:20Z"})
+            "path": str(self.file), "reason": None, "digest": hashlib.sha256(self.file.read_bytes()).hexdigest(),
+            "lines_on": 2, "changed": "2025-12-17T19:33:20Z"})
 
     def test_should_name_the_old_faults_of_the_file(self):
         self.file.write_text("a.example b.example\n")
@@ -306,7 +307,8 @@ class ReadTest(FileTestCase):
             with self.subTest(path=path):
                 self.assert_view_only(reason, path, text=None)
                 self.assertEqual(self.allowlist(path).summary(),
-                                 {"path": str(path), "reason": reason, "lines_on": None, "changed": None})
+                                 {"path": str(path), "reason": reason, "digest": None, "lines_on": None,
+                                  "changed": None})
 
     @unittest.skipIf(IS_ROOT, "root can read every file")
     def test_should_say_that_a_file_cannot_be_read(self):

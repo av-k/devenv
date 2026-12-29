@@ -41,7 +41,9 @@ own `/usr/bin/gh` stays in the image: you hand a session the token with it, and 
 **Add one host to the allowlist first.** `--attach` uploads to `uploads.github.com`, which the
 default `allowlist.txt` does not list. `github.com` and `api.github.com` are listed already. Add
 the line to the allowlist that the launcher uses before the session starts, because the list is
-read at start. Otherwise an attachment fails with "connection refused". See
+read at start. A list of your own can also be
+[given to an open session](owner-panel.md#give-the-list-to-open-sessions). Otherwise an attachment
+fails with "connection refused". See
 [Seeing what the filter rejected](network.md#seeing-what-the-filter-rejected).
 
 ## What a session may do with gh

@@ -11,8 +11,9 @@ not stop.
 
 The filter reads `allowlist.txt` when a session starts. It resolves each domain to addresses and
 keeps them. It takes literal IPv4 addresses and CIDR blocks as they are. A change of the file needs
-no new build: start a new session. `DEVENV_ALLOWLIST_FILE` names another file, and you can
-[edit that one on the owner panel](owner-panel.md#edit-the-allowlist).
+no new build: start a new session. `DEVENV_ALLOWLIST_FILE` names another file. You can
+[edit that one on the owner panel](owner-panel.md#edit-the-allowlist) and
+[give it to open sessions](owner-panel.md#give-the-list-to-open-sessions).
 
 Outgoing traffic is allowed to:
 
@@ -82,8 +83,8 @@ which line moves:
 - a line for one port: `--host-port` opened it.
 
 Use `ip6tables` in place of `iptables` for IPv6. `ipset list devenv-allow` shows the addresses that
-the list resolved to at the start. Compare them with `getent ahostsv4 github.com` in the session,
-with your own host name.
+the list resolved to, at the start or when the panel last gave the session a list. Compare them
+with `getent ahostsv4 github.com` in the session, with your own host name.
 
 ## The kernel log
 
@@ -103,8 +104,9 @@ Set it back to `0` when you are done. It does not survive a reboot unless you wr
 ## A host that stops answering
 
 The list is resolved once, at the start. Large content networks change their addresses, so a host
-that worked can be refused later in a long session. This happens with `github.com` too. Start a new
-session to resolve the list again.
+that worked can be refused later in a long session. This happens with `github.com` too. To resolve
+the list again, start a new session. With a list of your own you can also press
+**Apply to open sessions** [on the owner panel](owner-panel.md#give-the-list-to-open-sessions).
 
 For a service that publishes its address ranges, add the ranges to `allowlist.txt` as CIDR blocks.
 GitHub publishes its ranges at `https://api.github.com/meta`. Take the `web`, `api` and `git`

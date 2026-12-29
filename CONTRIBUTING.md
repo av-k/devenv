@@ -17,6 +17,7 @@ Report a security problem privately, see [SECURITY.md](SECURITY.md).
 | `githooks/dispatch` | The shared git hooks |
 | `panel/` | The owner panel: the server, the page, `owner-ask` and `panel-addon` |
 | `panel/devenv-host-run` | The recorder of host runs, which the owner starts with the command of a card |
+| `panel/apply-allowlist.sh` | Gives a new list to the network filter of an open session. The panel runs it there |
 | `addons/` | The add-ons, one folder each |
 | `allowlist.txt`, `.env.example` | The default allowlist and the settings |
 | `AGENTS.md.example` | A starting point for the agent rules of a project |
@@ -48,12 +49,13 @@ python3 tests/test_devenv_sessions.py
 | --- | --- |
 | `test_devenv_sessions.py`, `test_panel_launcher.py` | The launcher |
 | `test_session_start.py` | The start program in the image |
-| `test_firewall.py` | The network filter script |
+| `test_firewall.py` | The network filter script, and the script that gives an open session a new list |
 | `test_githooks.py` | The shared git hooks |
 | `test_gh_addon.py` | The gh wrapper, the fetch, the push and the hook |
 | `test_owner_ask.py`, `test_panel_*.py` | The owner panel |
 | `test_panel_host_run.py` | The recorder of host runs |
 | `test_panel_allowlist.py` | The allowlist on the panel: the rules, the check and the save |
+| `test_panel_apply.py` | The allowlist on its way to the open sessions, with a stand-in for docker |
 | `test_docs.py` | Links, headings, options and pointers in the docs |
 
 `tests/test_panel_page_behaviour.py` runs the scripts of the page in `node` on `PATH`, with no

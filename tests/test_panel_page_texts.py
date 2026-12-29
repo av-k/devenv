@@ -15,7 +15,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import allowlist, board, cards, safe_read, state  # noqa: E402
+from devenv_panel import allowlist, apply, board, cards, safe_read, state  # noqa: E402
 
 STATIC = REPOSITORY / "panel" / "devenv_panel" / "static"
 UNITS = sorted(path.stem for path in (STATIC / "units").glob("*.js"))
@@ -291,6 +291,19 @@ class PageTextsTest(unittest.TestCase):
             for text in (texts["allowlistReasons"]["too-large"], texts["allowlistErrors"]["allowlist-too-large"]):
                 self.assertIn(f" {allowlist.MAX_FILE_BYTES // 1024} ", text, language)
             self.assertIn(str(allowlist.KEPT_COPIES), texts["allowlistCopies"], language)
+
+    def test_should_have_a_text_for_every_word_about_the_way_to_the_open_sessions(self):
+        refusals = {*apply.ERROR_CODES, "allowlist-changed", "allowlist-not-editable", "allowlist-invalid"}
+        for language, texts in self.units["addons"][0].items():
+            self.assertEqual(set(texts["applyOutcomes"]), set(apply.OUTCOMES) | set(apply.UNFINISHED), language)
+            self.assertEqual(set(texts["applyProblems"]), set(apply.PROBLEMS), language)
+            self.assertLessEqual(refusals, set(texts["applyErrors"]), language)
+
+    def test_should_name_the_button_for_the_open_sessions_as_it_is(self):
+        for language, texts in self.units["addons"][0].items():
+            for key in ("allowlistCounts", "savedCopy", "savedNoAnswer", "applyChanged"):
+                self.assertIn(texts["apply"], texts[key], (language, key))
+            self.assertIn(texts["allowlistEdit"], texts["applyErrors"]["allowlist-invalid"], language)
 
     def test_should_have_a_text_for_every_refusal_of_a_write_about_a_session(self):
         writes = (state.Panel.set_gh_auto, state.Panel.clear, state._give_gh_permission, state._clear_start)

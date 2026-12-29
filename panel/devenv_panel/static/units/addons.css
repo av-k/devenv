@@ -24,6 +24,10 @@
 [data-unit="addons"] .notice { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; padding: 8px 12px; margin-bottom: 6px; }
 [data-unit="addons"] .notice ul { margin: 4px 0 0; padding-left: 20px; }
 [data-unit="addons"] .allowlist, [data-unit="addons"] .gh { margin-bottom: 14px; }
+[data-unit="addons"] .allowlist-apply { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 12px; }
+[data-unit="addons"] .allowlist-apply .note { flex: 1 1 280px; margin: 0; }
+[data-unit="addons"] .allowlist-apply button[aria-disabled="true"] { cursor: default; color: var(--ink-dim); border-style: dashed; background: none; }
+[data-unit="addons"] .allowlist-applied li { padding: 6px 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
 [data-unit="addons"] .gh li { padding: 8px 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
 [data-unit="addons"] .gh li p { margin: 4px 0 0; }
 [data-unit="addons"] .gh-session { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }

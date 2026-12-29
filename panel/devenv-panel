@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """devenv-panel: serves the owner panel of one directory on 127.0.0.1. `devenv panel` starts it.
 
-It runs under `python3 -I`, so it puts its own folder on the import path itself. It starts no program. It writes below
-<state>/<slug>, and one file elsewhere: the allowlist of --allowlist, when the owner saves it on the page.
+It runs under `python3 -I`, so it puts its own folder on the import path itself. It writes below <state>/<slug>, and
+one file elsewhere: the allowlist of --allowlist, when the owner saves it on the page. It starts one program: `docker`,
+when the owner gives that list to the open sessions on the page.
 """
 
 import argparse
@@ -176,12 +177,14 @@ def named_allowlist(folder, workspace, options):
 
 
 def listen(state, folder, workspace, options):
-    from devenv_panel import safe_read, server, units
+    from devenv_panel import apply, safe_read, server, units
 
     try:
         units.check_registry(units.UNITS)
+        allowlist = named_allowlist(folder, workspace, options)
         panel = state.Panel(folder, workspace, units=units.UNITS, lang=options.lang, host_run=options.host_run,
-                            recorder=recorder_words(), allowlist=named_allowlist(folder, workspace, options))
+                            recorder=recorder_words(), allowlist=allowlist,
+                            applier=allowlist and apply.Applier(allowlist))
         made = server.PanelServer(panel, server.new_token(), options.port, registry=units.UNITS)
     except ValueError as error:
         raise CannotStart(f"the panel itself is not complete: {error}") from None

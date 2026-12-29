@@ -33,8 +33,9 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
 - **The programs in the image.** The installed agents, the filter and the wrappers belong to root,
   so the session cannot change them. It can install and run other programs.
 - **The allowlist.** A session gets it read-only. You can change it on the owner panel, which is on
-  the host. The key in the address of the page is enough for that, and there is no second question.
-  Another program of your user can write the file without the panel anyway.
+  the host, and give it to open sessions there. The key in the address of the page is enough for
+  both. So whoever has the key can change the network of the open sessions of every project that
+  uses this file. Another program of your user can write the file without the panel anyway.
 - **The answers on the owner panel.** A session can read its answers and cannot write them, as long
   as the project directory and the state folder do not lie in one another. The page listens on
   `127.0.0.1` only and needs the key in its address. The same holds for the permission of the switch

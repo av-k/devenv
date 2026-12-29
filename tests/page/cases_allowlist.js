@@ -3,11 +3,16 @@
 // The allowlist on the Add-ons tab: the block, and the dialog in which the owner changes the text, checks and saves it.
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { textOf } = require('./page');
 
 const READ = '/api/allowlist';
 const CHECK = '/api/allowlist/check';
 const SAVE = '/api/allowlist/save';
+const APPLY = '/api/allowlist/apply';
+const APPLY_LABEL = 'Apply to open sessions';
+const RUN = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../fixtures/panel/allowlist-apply.json')));
 const TEXT = '# --- Shop ---\nshop.example.com\n\n# --- Reports ---\nreports.example.com\n';
 // The numbers of the lines with the headings, which are the values of the list of places.
 const SHOP = '1';
@@ -82,6 +87,32 @@ async function openWithDraft(page) {
   await page.type(field(page, 'textarea'), NEW_TEXT);
 }
 
+// The tab with a file that has the digest of the state. `run` is the last run that the state tells of.
+async function openBlock(page, { run = null, problems = [] } = {}) {
+  page.state.allowlist_apply = run;
+  page.answers.set(READ, { ...FILE, digest: page.state.allowlist.digest, problems });
+  await page.start();
+  await page.openTab('addons');
+}
+
+function applyButton(page) {
+  return page.button(block(page), APPLY_LABEL);
+}
+
+function wide(line, text, code = 'wide-range') {
+  return { line, level: 'warning', code, text, value: null, other_line: null };
+}
+
+function assertBlock(page, ...parts) {
+  const text = textOf(block(page));
+  for (const part of parts) assert(text.includes(part), `no "${part}" in: ${text}`);
+}
+
+function assertNotInBlock(page, ...parts) {
+  const text = textOf(block(page));
+  for (const part of parts) assert(!text.includes(part), `"${part}" in: ${text}`);
+}
+
 module.exports = (it) => {
   it('should show the path, the lines switched on and the last change above the table', async (page) => {
     await page.start();
@@ -122,6 +153,134 @@ module.exports = (it) => {
     await page.start();
     await page.openTab('addons');
     assert(!block(page).isShown());
+  });
+
+  it('should send only the digest of the shown file when it is applied to the open sessions', async (page) => {
+    await openBlock(page);
+    assertBlock(page, 'For all open sessions that use this file, in every project.',
+      'A connection that is open already goes on until it ends.');
+    applyButton(page).focus();
+    page.state.allowlist_apply = { ...RUN, over: null, sessions: [{ ...RUN.sessions[1], outcome: 'running' }] };
+    await page.click(applyButton(page));
+    assert.deepStrictEqual(page.writes, [[APPLY, { digest: page.state.allowlist.digest }]]);
+    assertBlock(page, 'The panel is applying the list…', 'devenv-shop-1a2b3c4d-claude-1 · … being applied');
+    // The second press while it runs.
+    assert.strictEqual(applyButton(page).getAttribute('aria-disabled'), 'true');
+    assert(page.document.activeElement === applyButton(page), 'the focus is not on the button');
+    await page.click(applyButton(page));
+    assert.strictEqual(page.writes.length, 1);
+    page.state.allowlist_apply = RUN;
+    await page.poll();
+    assert.strictEqual(applyButton(page).getAttribute('aria-disabled'), 'false');
+    assertBlock(page, 'Applied: 1 of 2 (', '✓ applied, entries: 3', 'no address was found: old.example.com',
+      'devenv-reports-5e6f7a8b-codex-1 · ! not applied: the session has no filter', 'Other open sessions: 1.');
+    assertNotInBlock(page, 'The file has changed since then');
+  });
+
+  it('should offer nothing to apply for a file that cannot be edited here', async (page) => {
+    page.state.allowlist.reason = 'file-of-the-clone';
+    await openBlock(page);
+    assert.strictEqual(block(page).querySelectorAll('button').length, 1);
+    assertNotInBlock(page, APPLY_LABEL);
+  });
+
+  it('should name wide ranges and local networks and ask before they are applied', async (page) => {
+    await openBlock(page, { problems: [
+      wide(1, '10.0.0.0/8 # the office', 'local-network'), wide(1, '10.0.0.0/8 # the office'),
+      wide(4, '203.0.0.0/8'), wide(5, 'shop.example.com', 'repeated')] });
+    applyButton(page).focus();
+    await page.click(applyButton(page));
+    assert.deepStrictEqual(page.writes, []);
+    assertBlock(page, 'opens local networks or very wide ranges', '10.0.0.0/8, 203.0.0.0/8');
+    assertNotInBlock(page, 'the office', 'shop.example.com');
+    await page.click(page.button(block(page), 'Do not apply'));
+    assertNotInBlock(page, '10.0.0.0/8');
+    assert.deepStrictEqual(page.writes, []);
+    await page.click(applyButton(page));
+    page.button(block(page), 'Apply with these entries').focus();
+    await page.click(page.button(block(page), 'Apply with these entries'));
+    assert.deepStrictEqual(page.writes, [[APPLY, { digest: page.state.allowlist.digest }]]);
+    assertNotInBlock(page, '10.0.0.0/8');
+    assert(page.document.activeElement === applyButton(page), 'the focus is not on the button');
+  });
+
+  it('should take the question back when the file changes', async (page) => {
+    await openBlock(page, { problems: [wide(1, '10.0.0.0/8')] });
+    await page.click(applyButton(page));
+    page.state.allowlist.digest = '5'.repeat(64);
+    await page.poll();
+    assertNotInBlock(page, '10.0.0.0/8', 'Apply with these entries');
+  });
+
+  it('should apply nothing when the file is another one than the state said', async (page) => {
+    await openBlock(page);
+    page.answers.set(READ, { ...FILE, digest: '5'.repeat(64) });
+    await page.click(applyButton(page));
+    assert.deepStrictEqual(page.writes, []);
+    assertBlock(page, 'The file has just changed, so nothing is applied.');
+  });
+
+  it('should ask for one more press when the file has changed since the last one', async (page) => {
+    await openBlock(page, { run: RUN });
+    page.state.allowlist.digest = '5'.repeat(64);
+    await page.poll();
+    assertBlock(page, 'The file has changed since then. Press “Apply to open sessions” again.');
+  });
+
+  it('should say why nothing was applied', async (page) => {
+    await openBlock(page);
+    for (const [run, text] of [
+      [{ ...RUN, problem: 'no-docker', sessions: [] }, 'The panel does not find docker on its PATH'],
+      [{ ...RUN, problem: 'docker-silent', sessions: [] }, 'Docker did not respond, so nothing is applied.'],
+      [{ ...RUN, sessions: [] }, 'No open session uses this file.']
+    ]) {
+      page.state.allowlist_apply = run;
+      await page.poll();
+      assertBlock(page, text);
+      assertNotInBlock(page, 'Applied:');
+    }
+    for (const [code, text] of [['allowlist-invalid', 'The file has a line with an error'],
+      ['bad-request', 'The panel did not accept the request.']]) {
+      page.answers.get(READ).problems = [wide(1, '10.0.0.0/8')];
+      await page.click(applyButton(page));
+      page.refusal = code;
+      await page.click(page.button(block(page), 'Apply with these entries'));
+      assertBlock(page, text);
+    }
+    // The first request of a press reads the file.
+    page.refusal = 'not-found';
+    await page.click(applyButton(page));
+    assertBlock(page, 'This panel was started without an allowlist.');
+  });
+
+  it('should show the result when only the answer to the press was lost', async (page) => {
+    await openBlock(page, { run: RUN });
+    page.isAnswerLost = true;
+    await page.click(applyButton(page));
+    assertBlock(page, 'The panel did not respond.');
+    await page.poll();
+    assertBlock(page, 'The panel did not respond.');
+    page.state.allowlist_apply = { ...RUN, started: '2026-12-24T12:31:00Z', sessions: [] };
+    await page.poll();
+    assertBlock(page, 'No open session uses this file.');
+    assertNotInBlock(page, 'The panel did not respond.');
+  });
+
+  it('should not say that it applies the list while it reads the file', async (page) => {
+    await openBlock(page);
+    const release = page.holdAnswers();
+    await page.click(applyButton(page));
+    assertBlock(page, 'The panel is reading the file…');
+    assertNotInBlock(page, 'The panel is applying the list…');
+    await release();
+    assert.strictEqual(page.writes.length, 1);
+  });
+
+  it('should point to the button for the open sessions after a save', async (page) => {
+    await openDialog(page);
+    await checkText(page, NEW_TEXT);
+    await page.click(button(page, 'Save'));
+    assertText(page, 'For the open ones, close this window and press “Apply to open sessions”.');
   });
 
   it('should put an address at the end of the chosen group and save nothing', async (page) => {

@@ -8,7 +8,8 @@ It shows all sessions of one project directory.
 
 ## Start the panel
 
-The panel needs `python3` 3.9 or newer on the host, and no Docker. Run it in the same project
+The panel needs `python3` 3.9 or newer on the host. It uses Docker only when you
+[give the allowlist to open sessions](#give-the-list-to-open-sessions). Run it in the same project
 directory as the sessions, because each directory has its own panel. `~/projects/shop` is an
 example.
 
@@ -311,8 +312,8 @@ of the default list any more, so compare the two after an update of devenv.
    the text.
 4. Press **Save**. It is open only after a check without errors, and any edit closes it again.
 
-A change counts for new sessions that use this file, in every project. Running sessions keep the
-list they started with.
+A change counts for new sessions that use this file, in every project. Open sessions keep their list
+until you [give them the new one](#give-the-list-to-open-sessions).
 
 - An error stops the save. A line that was wrong before only gives a warning, so an old mistake does
   not stop you. The warning shows what the filter reads in that line. One old line is an error all
@@ -349,6 +350,44 @@ The window is for viewing only, and says why, in these cases:
 
 A file over 128 KiB is not shown. A path that is missing or is no regular file is named in the
 block, and the panel starts all the same.
+
+### Give the list to open sessions
+
+**Apply to open sessions** in the block **Allowed hosts** gives the saved file to all open sessions
+that use it, in every project. No session has to start again. The button is there only when the file
+can be edited on the panel.
+
+1. Save the list and close the window.
+2. Press **Apply to open sessions**. When the list opens a local network or a range of more than
+   65 536 addresses, the page names these entries and asks once more.
+3. Read the result. It has a line for each session. The work goes on when you close the page.
+
+Each session looks up the names again, so the button also helps when the address of a host has
+changed. The network filter of a session goes from the old list to the new one in one step. When
+something fails before that, the old list stays, and the line says why.
+
+| Line | What to do |
+| --- | --- |
+| applied | Nothing. Names that gave no address are left out. The line names 10 of them at most and counts the rest |
+| runs without the filter | Nothing: the session was started with `--open` |
+| the session has no filter, or it is still starting | Press again in a minute |
+| another panel is applying a list there | Press again |
+| to look up the names took too long, or no entry could be used | Check the DNS, then press again |
+| the list could not be put in place | Press again. If it stays, start a new session |
+| no clear answer | Press again: the session has the old list or the new one, or it has ended |
+
+- A connection that is open already goes on until it ends, also to a host that is off the list now.
+- `/etc/devenv/allowlist.txt` in an open session can still show the old text.
+- Only the hosts change. The ports of `--host-port`, the rules for DNS and IPv6 stay.
+- A line with an error in the file stops the press, also an old one. A session start leaves such a
+  line out.
+- When the file changes while the panel works, the sessions get the list that you saw, and the page
+  asks for one more press.
+- The panel needs `docker` on its `PATH`, and the same rights and settings for it as the launcher.
+  It finds the sessions by the path of their list on the host. Docker Desktop and rootless Docker
+  can give another path. Such sessions count as others, and nothing is changed there.
+- The panel reaches 4 sessions at a time and gives each at most 30 seconds. When you end the panel
+  in the middle, some sessions can have the new list already.
 
 ## The Help tab
 
@@ -517,6 +556,9 @@ When the launcher cannot set this up, it prints why, and the session starts with
   another.
 - A session gets the allowlist read-only, and only the page of the panel can ask for a change of it.
   The panel writes to no list whose path leads through its own project directory.
+- When it gives the list to open sessions, no text of the page, of the list or of a session gets
+  into a command. The full id of the container comes from `docker ps`, and the list goes in as
+  input.
 - An answer names the SHA-256 of the card file. If the card changes, the answer is void.
 - A session can write the files that the panel reads. So the panel follows no link in them, waits
   for no FIFO, and limits every read and listing. A refused card, answer, report or description
@@ -527,7 +569,8 @@ When the launcher cannot set this up, it prints why, and the session starts with
 - The state folder must be yours and closed to others (mode 0700). It must not lie inside the
   project directory of a session, or contain it. Otherwise the session starts without the panel.
   That alone does not protect the files, see below.
-- The panel runs no program. You start the recorder yourself with the command that you copy.
+- The panel starts one program, `docker`, and only after a press on **Apply to open sessions**. You
+  start the recorder of host scripts yourself with the command that you copy.
 
 ## What the panel does not protect
 
@@ -543,8 +586,9 @@ When the launcher cannot set this up, it prints why, and the session starts with
 - Another process of your user on the host can read and change the state folder and the allowlist.
 - The panel knows only its own project directory. Keep the allowlist out of the directories of all
   your projects, or a session there can change it.
-- Whoever has the address with the token can change the allowlist and turn on **GitHub without
-  questions**. There is no second question.
+- Whoever has the address with the token can change the allowlist, give it to the open sessions of
+  every project that uses the file, and turn on **GitHub without questions**. The panel does not ask
+  who it is.
 - You run a host script with your own rights. The session wrote it and can still change it after
   the card, because the SHA-256 covers the card only. Read it before you run it. The script could
   also change the record of its run.
