@@ -727,8 +727,9 @@ class SignalTest(RecorderTestCase):
 
     def test_should_stop_and_go_on_with_the_command_in_a_shell(self):
         # The shell repeats the command. So each word that the test waits for stands there in two parts.
-        command = ("import signal, time; signal.signal(signal.SIGINT, signal.SIG_DFL); "
-                   "signal.signal(signal.SIGCONT, lambda *_: print('go' + 'es on', flush=True)); "
+        # A print in the signal handler could meet the print of the command itself, which Python refuses.
+        command = ("import os, signal, time; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                   "signal.signal(signal.SIGCONT, lambda *_: os.write(1, b'go' + b'es on')); "
                    "print('rea' + 'dy', flush=True); time.sleep(60)")
         terminal = Terminal(self, ["bash", "--norc", "--noprofile", "-i"])
         terminal.press(shlex.join(self.words(sys.executable, "-c", command)).encode() + b"\n")
