@@ -538,7 +538,8 @@ class PanelCommandTests(LauncherCase):
         return argv[1:]
 
     def base(self, state=None):
-        return ["--workspace", str(self.workdir), "--state", str(state or self.state), "--slug", self.slug()]
+        return ["--workspace", str(self.workdir), "--state", str(state or self.state), "--slug", self.slug(),
+                f"--allowlist={self.repo}/allowlist.txt"]
 
     def test_should_run_the_panel_for_this_directory_without_docker(self):
         self.stub("docker", 'echo "called" >> "$TEST_DOCKER_RECORD/calls"; exit 1')
@@ -554,6 +555,28 @@ class PanelCommandTests(LauncherCase):
         _, run = self.launch("claude")
         made = self.start_folder(run).parent.parent.name
         self.assertEqual(argv[argv.index("--slug") + 1], made)
+
+    def test_should_name_the_allowlist_that_a_session_start_mounts(self):
+        own = self.root / "own lists" / "hosts.txt"
+        own.parent.mkdir()
+        own.write_text("shop.example.com\n")
+        from_file = f"DEVENV_ALLOWLIST_FILE='{own}'\n"
+        for env, env_local in (({}, ""), ({"DEVENV_ALLOWLIST_FILE": str(own)}, ""), ({}, from_file),
+                               ({"DEVENV_ALLOWLIST_FILE": "/not/this/one"}, from_file)):
+            with self.subTest(env=env, env_local=env_local):
+                self.env = {**self.env, "DEVENV_ALLOWLIST_FILE": "", **env}
+                (self.repo / ".env.local").write_text(env_local)
+                (self.record / "calls").unlink(missing_ok=True)
+                named = [word for word in self.panel() if word.startswith("--allowlist")]
+                _, run = self.launch("claude")
+                mounted = [value for value in self.values(run, "-v") if ":/etc/devenv/allowlist.txt" in value]
+                self.assertEqual([f"{word.partition('=')[2]}:/etc/devenv/allowlist.txt:ro" for word in named], mounted)
+
+    def test_should_start_the_panel_with_an_allowlist_that_no_session_can_use(self):
+        for path in (self.root / "none.txt", self.root, "-x", "lists/hosts.txt"):
+            with self.subTest(path=path):
+                self.env["DEVENV_ALLOWLIST_FILE"] = str(path)
+                self.assertEqual(self.panel()[-1], f"--allowlist={path}")
 
     def test_should_pass_port_language_and_host_run(self):
         self.assertEqual(

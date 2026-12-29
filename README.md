@@ -317,8 +317,8 @@ do not need a build. This adds `reports.example.com`; run it in the clone:
 echo 'reports.example.com' >> allowlist.txt
 ```
 
-- A line is a host name, an IPv4 address or an IPv4 block such as `203.0.113.0/24`. `#` starts a
-  comment.
+- A line is a host name, an IPv4 address or a block like `203.0.113.0/24`. `#` starts a comment.
+- You can edit your own list [on the owner panel](guides/owner-panel.md#edit-the-allowlist).
 - There are no wildcards: `example.com` does not include `www.example.com`.
 - The filter checks addresses, not names or ports. A site that shares an address with an allowed
   host can be reached too, on every port.

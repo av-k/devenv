@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """devenv-panel: serves the owner panel of one directory on 127.0.0.1. `devenv panel` starts it.
 
-It runs under `python3 -I`, so it puts its own folder on the import path itself. It starts no program and writes only
-below <state>/<slug>.
+It runs under `python3 -I`, so it puts its own folder on the import path itself. It starts no program. It writes below
+<state>/<slug>, and one file elsewhere: the allowlist of --allowlist, when the owner saves it on the page.
 """
 
 import argparse
@@ -64,6 +64,7 @@ def command_line():
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, metavar="N",
                         help=f"default: {DEFAULT_PORT}; 0 takes a free one")
     parser.add_argument("--lang", default="en", metavar="CODE", help="the language of the page (default: en)")
+    parser.add_argument("--allowlist", metavar="PATH", help="the allowlist that the launcher gives to the sessions")
     parser.add_argument("--host-run", metavar="TEMPLATE",
                         help="the command shown for a script of a session; holds {script}, may hold {workspace}")
     return parser
@@ -163,13 +164,24 @@ def recorder_words():
     return (sys.executable, "-I", "-B", "-S", os.path.join(PROGRAM_FOLDER, "devenv-host-run"))
 
 
+def named_allowlist(folder, workspace, options):
+    """The allowlist, or None when the command line names none. Nothing is looked at here: a file that is missing or odd
+    must not keep the questions of the sessions off the page."""
+    from devenv_panel import allowlist
+
+    if not options.allowlist:
+        return None
+    clone_file = os.path.join(os.path.dirname(PROGRAM_FOLDER), "allowlist.txt")
+    return allowlist.Allowlist(options.allowlist, workspace=workspace, own_folder=folder, clone_file=clone_file)
+
+
 def listen(state, folder, workspace, options):
     from devenv_panel import safe_read, server, units
 
     try:
         units.check_registry(units.UNITS)
         panel = state.Panel(folder, workspace, units=units.UNITS, lang=options.lang, host_run=options.host_run,
-                            recorder=recorder_words())
+                            recorder=recorder_words(), allowlist=named_allowlist(folder, workspace, options))
         made = server.PanelServer(panel, server.new_token(), options.port, registry=units.UNITS)
     except ValueError as error:
         raise CannotStart(f"the panel itself is not complete: {error}") from None

@@ -23,8 +23,24 @@
 [data-unit="addons"] .choice-group button:disabled { color: var(--ink-dim); }
 [data-unit="addons"] .notice { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; padding: 8px 12px; margin-bottom: 6px; }
 [data-unit="addons"] .notice ul { margin: 4px 0 0; padding-left: 20px; }
+[data-unit="addons"] .allowlist { margin-bottom: 14px; }
+[data-unit="addons"] .allowlist-dialog { width: min(960px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 16px 18px; color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: 10px; }
+[data-unit="addons"] .allowlist-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+[data-unit="addons"] .allowlist-dialog h3 { margin: 14px 0 6px; font-size: 14px; }
+[data-unit="addons"] .allowlist-dialog select, [data-unit="addons"] .allowlist-dialog textarea { color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; }
+[data-unit="addons"] .allowlist-dialog select { font: inherit; padding: 5px 8px; min-width: 0; max-width: 100%; }
+[data-unit="addons"] .allowlist-dialog textarea { display: block; width: 100%; margin-top: 10px; padding: 8px 10px; resize: vertical; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+[data-unit="addons"] .allowlist-dialog textarea:read-only { background: var(--sunken); }
+[data-unit="addons"] .allowlist-adder { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+[data-unit="addons"] .allowlist-adder input { flex: 2 1 220px; min-width: 0; }
+[data-unit="addons"] .allowlist-adder select { flex: 1 1 160px; }
+[data-unit="addons"] .allowlist-question button { margin-right: 8px; }
+[data-unit="addons"] .allowlist-result { font-size: 13.5px; }
+[data-unit="addons"] .allowlist-result li { padding: 5px 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
+[data-unit="addons"] .allowlist-result li > code { margin-left: 8px; white-space: pre-wrap; }
 
 @media (max-width: 760px) {
+  [data-unit="addons"] .allowlist-dialog select { min-height: 40px; }
   [data-unit="addons"] .addons,
   [data-unit="addons"] .addons tbody,
   [data-unit="addons"] .addons tr,

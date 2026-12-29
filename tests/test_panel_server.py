@@ -3,6 +3,7 @@
 start checks of the devenv-panel program."""
 
 import contextlib
+import fcntl
 import hashlib
 import http.client
 import io
@@ -27,7 +28,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import cards, server, state  # noqa: E402
+from devenv_panel import allowlist, cards, server, state  # noqa: E402
 from devenv_panel.units import UNITS, Unit  # noqa: E402
 from panel_demo_state import HOST_RUN_CARD, PANEL, RECORDER, SLUG, FakeState, write_page_files  # noqa: E402
 import panel_page_stub  # noqa: E402
@@ -45,6 +46,7 @@ BOARD = {"read_at": "2026-12-24T12:29:58Z", "tickets_total": 0, "tickets_without
 INBOX = {"id": "inbox", "source": "panel", "title": {}, "what": {}, "agents": [], "configured": {}, "order": 0,
          "switch": {"id": "inbox", "on": True, "changed": False, "digest": None}, "status": None,
          "not_reported": None, "reports_left_out": False, "warnings": []}
+LIST_TEXT = "# --- Shop ---\nshop.example.com\n"
 FAKE_UNITS = (
     Unit(id="conveyor", script="conveyor.js", read=lambda context: (BOARD, []), most_bytes=1024),
     Unit(id="addons", script="addons.js", read=lambda context: ([INBOX], []), most_bytes=1024),
@@ -96,7 +98,11 @@ class ServerTestCase(unittest.TestCase):
         self.address = f"127.0.0.1:{self.server.server_port}"
 
     def new_panel(self):
-        return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru", units=FAKE_UNITS)
+        self.state.allowlist.write_text(LIST_TEXT)
+        listed = allowlist.Allowlist(str(self.state.allowlist), workspace=str(self.state.workspace),
+                                     own_folder=str(self.state.folder), clone_file=str(REPOSITORY / "allowlist.txt"))
+        return state.Panel(str(self.state.folder), str(self.state.workspace), lang="ru", units=FAKE_UNITS,
+                           allowlist=listed)
 
     def request(self, method, path, body=None, **headers):
         """Sends the headers of the page, changed by `headers` (with - for _): None leaves one out, a list repeats it.
@@ -420,6 +426,99 @@ class ApiTest(ServerTestCase):
         self.assertEqual(self.post("/api/switch", {"id": "tool", "on": True, "seen": "0" * 64}),
                          (404, {"error": "description-changed"}))
         self.assertEqual(self.read_state()["switches"], {"inbox": True})
+
+
+class AllowlistTest(ServerTestCase):
+    paths = (("GET", "/api/allowlist"), ("POST", "/api/allowlist/check"), ("POST", "/api/allowlist/save"))
+
+    def content(self, text=f"{LIST_TEXT}new.example.com\n", **changes):
+        return {"text": text, "digest": hashlib.sha256(self.state.allowlist.read_bytes()).hexdigest(), **changes}
+
+    def assert_each(self, status, **headers):
+        """Every path of the allowlist refuses these headers, and the file stays as it is."""
+        for method, path in self.paths:
+            body = json.dumps(self.content()).encode() if method == "POST" else None
+            if method == "GET" and "Origin" in headers:
+                continue
+            with self.subTest(path=path, headers=headers):
+                self.assertEqual(self.request(method, path, body, **headers)[0], status)
+        self.assertEqual(self.state.allowlist.read_text(), LIST_TEXT)
+
+    def test_should_refuse_a_request_with_missing_wrong_or_repeated_headers(self):
+        port = self.server.server_port
+        for token in (None, "", "wrong", [TOKEN, TOKEN]):
+            self.assert_each(403, X_Devenv_Panel_Token=token)
+        for host in (None, "127.0.0.1", f"localhost:{port}", f"evil.example:{port}", [self.address, self.address]):
+            self.assert_each(403, Host=host)
+        own = f"http://{self.address}"
+        for origin in (None, "null", "http://evil.example", f"https://{self.address}", [own, own]):
+            self.assert_each(403, Origin=origin)
+
+    def test_should_refuse_another_method(self):
+        for method, path in (("POST", "/api/allowlist"), ("GET", "/api/allowlist/check"),
+                             ("GET", "/api/allowlist/save"), ("PUT", "/api/allowlist/save"),
+                             ("DELETE", "/api/allowlist")):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.request(method, path, b"{}" if method == "POST" else None)[0], 405)
+
+    def test_should_read_check_and_save_the_file(self):
+        read = json.loads(self.request("GET", "/api/allowlist")[2])
+        self.assertEqual((read["text"], read["reason"]), (LIST_TEXT, None))
+        content = {"text": f"{LIST_TEXT}new.example.com\n", "digest": read["digest"]}
+        status, checked = self.post("/api/allowlist/check", content)
+        self.assertEqual((status, checked["ok"], checked["can_save"]), (200, True, True))
+        self.assertEqual(self.state.allowlist.read_text(), LIST_TEXT)
+        status, saved = self.post("/api/allowlist/save", content)
+        self.assertEqual((status, saved["ok"], self.state.allowlist.read_text()), (200, True, content["text"]))
+        self.assertEqual(saved["digest"], json.loads(self.request("GET", "/api/allowlist")[2])["digest"])
+        self.assertEqual(self.read_state()["allowlist"]["lines_on"], 2)
+
+    def test_should_give_the_code_and_the_status_of_a_refusal(self):
+        for status, code, content in ((409, "allowlist-changed", self.content(digest="0" * 64)),
+                                      (409, "allowlist-invalid", self.content("*.example.com\n")),
+                                      (409, "allowlist-too-large", self.content("#" * (allowlist.MAX_FILE_BYTES + 1))),
+                                      (400, "bad-request", self.content(path="/x"))):
+            with self.subTest(code=code):
+                self.assertEqual(self.post("/api/allowlist/save", content), (status, {"error": code}))
+
+    def test_should_have_a_status_for_every_refusal_of_the_allowlist(self):
+        self.assertLessEqual(set(allowlist.ERROR_CODES), set(server.STATUS_BY_CODE))
+
+    def test_should_take_a_body_up_to_the_limit_of_its_path(self):
+        switch = b'{"id": "inbox", "on": true}'
+        for path, body, most, code in (("/api/switch", switch, server.MAX_BODY_BYTES, None),
+                                       ("/api/later", b"{}", server.MAX_BODY_BYTES, "bad-request"),
+                                       ("/api/allowlist/check", json.dumps(self.content()).encode(), 512 * 1024, None),
+                                       ("/api/allowlist/save", json.dumps(self.content()).encode(), 512 * 1024, None)):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(path, body.ljust(most + 1)), (400, {"error": "bad-request"}))
+                self.assertEqual(self.post(path, body.ljust(most))[1].get("error"), code)
+
+    def test_should_take_the_largest_text_that_a_file_may_have(self):
+        text = "shop.example.com\n#" + '"' * (allowlist.MAX_FILE_BYTES - 18)
+        self.assertEqual(self.post("/api/allowlist/save", self.content(text))[0], 200)
+        self.assertEqual(self.state.allowlist.stat().st_size, allowlist.MAX_FILE_BYTES)
+
+    def test_should_show_the_questions_while_a_save_waits_for_the_lock(self):
+        holder = os.open(self.state.root, os.O_RDONLY)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        content, answers = self.content(), []
+        saving = threading.Thread(target=lambda: answers.append(self.post("/api/allowlist/save", content)))
+        saving.start()
+        started = time.monotonic()
+        self.read_state()
+        self.assertLess(time.monotonic() - started, allowlist.LOCK_SECONDS / 2)
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        saving.join(CLIENT_SECONDS)
+        self.assertEqual(answers[0][0], 200)
+
+    def test_should_have_no_such_path_without_an_allowlist(self):
+        self.server.panel.allowlist = None
+        for method, path in self.paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.request(method, path, b"{}" if method == "POST" else None)[0], 404)
+        self.assertIsNone(self.read_state()["allowlist"])
 
 
 class SlowClientTest(ServerTestCase):
@@ -794,6 +893,24 @@ class ProgramTest(unittest.TestCase):
         with contextlib.closing(connection):
             connection.request("GET", "/api/state", headers={"X-Devenv-Panel-Token": token})
             return json.loads(connection.getresponse().read())
+
+    def test_should_start_and_say_what_is_wrong_with_an_allowlist_it_cannot_use(self):
+        os.mkfifo(self.root / "pipe")
+        for reason, path in (("missing", self.root / "none.txt"), ("not-a-regular-file", self.root),
+                             ("not-a-regular-file", self.root / "pipe"), ("not-a-full-path", "-x")):
+            with self.subTest(path=path):
+                process, *page = self.start(allowlist=path)
+                self.assertEqual(self.state_of(*page)["allowlist"],
+                                 {"path": str(path), "reason": reason, "lines_on": None, "changed": None})
+                self.assertEqual(self.stop(process), "")
+
+    def test_should_know_the_list_of_its_own_clone_and_of_its_project(self):
+        for reason, path in (("file-of-the-clone", self.root / "allowlist.txt"),
+                             ("inside-project", self.workspace / "allowlist.txt"), (None, self.root / "own.txt")):
+            path.write_text(LIST_TEXT)
+            with self.subTest(path=path):
+                _, *page = self.start(allowlist=path)
+                self.assertEqual(self.state_of(*page)["allowlist"]["reason"], reason)
 
     def test_should_show_a_host_command_that_records_its_run(self):
         made = FakeState(self.root / "made")

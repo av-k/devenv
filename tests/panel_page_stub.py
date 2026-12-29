@@ -4,9 +4,9 @@
     python3 tests/panel_page_stub.py [--port N] [--lang ru] [--error CODE] [--left-out N]
 
 It serves the page's files with the headers of the real server, answers GET /api/state with
-tests/fixtures/panel/state-example.json and applies the three writes in memory. With --error the next write gets
-that error code of the API. --left-out says that the Conveyor left N items out. Every write is printed with its
-body.
+tests/fixtures/panel/state-example.json and applies the three writes in memory. The allowlist is a real one, in a
+folder that goes away at the end. With --error the next write gets that error code of the API. --left-out says that
+the Conveyor left N items out. Every write is printed with its body.
 """
 
 import argparse
@@ -17,13 +17,17 @@ import pathlib
 import re
 import secrets
 import sys
+import tempfile
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TESTS_DIR.parent / "panel"))
 
-from devenv_panel.server import STATIC_FOLDER, PageFiles  # noqa: E402
+from devenv_panel.allowlist import ERROR_CODES, Allowlist  # noqa: E402
+from devenv_panel.server import BODY_LIMITS, STATIC_FOLDER, STATUS_BY_CODE, PageFiles  # noqa: E402
+from devenv_panel.state import RequestRefused  # noqa: E402
 from devenv_panel.units import UNITS  # noqa: E402
+from panel_demo_state import DEMO_ALLOWLIST  # noqa: E402
 
 STATE_FILE = TESTS_DIR / "fixtures" / "panel" / "state-example.json"
 
@@ -37,7 +41,8 @@ SECURITY_HEADERS = {
 TOKEN_HEADER = "X-Devenv-Panel-Token"
 ERROR_STATUS = {"bad-request": 400, "forbidden": 403, "no-such-card": 404, "no-such-switch": 404,
                 "description-changed": 404,
-                "card-changed": 409, "already-answered": 409, "not-answerable": 409, "session-not-connected": 409}
+                "card-changed": 409, "already-answered": 409, "not-answerable": 409, "session-not-connected": 409,
+                **{code: STATUS_BY_CODE[code] for code in ERROR_CODES}}
 MAX_BODY_BYTES = 16 * 1024
 ANSWER_KEYS = ("choice", "text", "seen")
 
@@ -134,7 +139,7 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         if self.headers.get("Content-Type") != "application/json" or not length.isdigit():
             raise ApiError("bad-request")
-        if int(length) > MAX_BODY_BYTES:
+        if int(length) > BODY_LIMITS.get(self.path, MAX_BODY_BYTES):
             raise ApiError("bad-request")
         try:
             body = json.loads(self.rfile.read(int(length)))
@@ -145,13 +150,17 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         return body
 
     def do_GET(self):
-        if self.path == "/api/state":
+        allowlist = self.server.allowlist
+        if self.path == "/api/state" or self.path == "/api/allowlist" and allowlist:
             try:
                 self.check_caller(is_write=False)
             except ApiError as error:
                 self.send_json(ERROR_STATUS[error.code], {"error": error.code})
                 return
-            self.send_json(200, self.server.state)
+            if self.path == "/api/allowlist":
+                self.send_json(200, allowlist.read())
+            else:
+                self.send_json(200, {**self.server.state, "allowlist": allowlist and allowlist.summary()})
         elif self.path in self.server.page_files:
             self.send(200, *self.server.page_files.read(self.path))
         else:
@@ -162,17 +171,18 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
             body = self.read_body()
             print(f"POST {self.path} {json.dumps(body, ensure_ascii=False)}", flush=True)
             self.check_caller(is_write=True)
-            if self.path not in WRITES:
+            writes = {**WRITES, **self.server.allowlist_writes}
+            if self.path not in writes:
                 raise ApiError("bad-request")
             if self.server.next_error:
                 code, self.server.next_error = self.server.next_error, None
                 raise ApiError(code)
-            WRITES[self.path](self.server.state, body)
-        except ApiError as error:
+            answer = writes[self.path](self.server.state, body)
+        except (ApiError, RequestRefused) as error:
             print(f"  -> {error.code}", flush=True)
             self.send_json(ERROR_STATUS[error.code], {"error": error.code})
             return
-        self.send_json(200, {"ok": True})
+        self.send_json(200, {"ok": True, **(answer or {})})
 
 
 def language_code(text):
@@ -181,15 +191,28 @@ def language_code(text):
     return text
 
 
-def make_server(port, lang, static_folder=STATIC_FOLDER, next_error=None, left_out=0):
+def make_server(port, lang, static_folder=STATIC_FOLDER, next_error=None, left_out=0, allowlist=None):
     page_files = PageFiles(static_folder, UNITS, lang)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), StubHandler)
     server.token = secrets.token_urlsafe(24)
     server.page_files = page_files
     server.next_error = next_error
+    server.allowlist = allowlist
+    server.allowlist_writes = {} if allowlist is None else {
+        "/api/allowlist/check": lambda state, body: allowlist.check(body),
+        "/api/allowlist/save": lambda state, body: allowlist.save(body)}
     server.state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     server.state["units"]["conveyor"]["data"]["left_out"] = left_out
     return server
+
+
+def demo_allowlist(root):
+    """A list with an old mistake, as the panel would show one of the owner."""
+    file, own_folder = root / "allowlist.txt", root / "state"
+    file.write_text(DEMO_ALLOWLIST, encoding="utf-8")
+    own_folder.mkdir(mode=0o700)
+    return Allowlist(str(file), workspace=str(root / "workspace"), own_folder=str(own_folder),
+                     clone_file=str(TESTS_DIR.parent / "allowlist.txt"))
 
 
 def main():
@@ -200,15 +223,17 @@ def main():
     parser.add_argument("--left-out", type=int, default=0, help="items that the Conveyor left out")
     args = parser.parse_args()
 
-    try:
-        server = make_server(args.port, args.lang, next_error=args.error, left_out=args.left_out)
-    except ValueError as error:
-        sys.exit(f"the page is not complete: {error}")
-    print(f"devenv panel: http://127.0.0.1:{server.server_port}/#t={server.token}", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            server = make_server(args.port, args.lang, next_error=args.error, left_out=args.left_out,
+                                 allowlist=demo_allowlist(pathlib.Path(folder).resolve()))
+        except ValueError as error:
+            sys.exit(f"the page is not complete: {error}")
+        print(f"devenv panel: http://127.0.0.1:{server.server_port}/#t={server.token}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

@@ -32,6 +32,9 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
   starts with a warning.
 - **The programs in the image.** The installed agents, the filter and the wrappers belong to root,
   so the session cannot change them. It can install and run other programs.
+- **The allowlist.** A session gets it read-only. You can change it on the owner panel, which is on
+  the host. The key in the address of the page is enough for that, and there is no second question.
+  Another program of your user can write the file without the panel anyway.
 - **The answers on the owner panel.** A session can read its answers and cannot write them, as long
   as the project directory and the state folder do not lie in one another. The page listens on
   `127.0.0.1` only and needs the key in its address.
@@ -56,8 +59,9 @@ Fixes go to the latest `main` only. There is no fixed time for an answer.
   clone that you run devenv from, or in a directory that holds it, the session can change the
   launcher or `.env.local`, and they run on your machine at the next start. When the project
   directory holds the state folder of the panel, the session can write the answers of all other
-  sessions.
-- **Other programs of your user on the host.** They can read and change the state folder.
+  sessions. When it holds the allowlist, the session can open the network for every later session.
+- **Other programs of your user on the host.** They can read and change the state folder and the
+  allowlist.
 
 ## Boundary or barrier
 
@@ -69,6 +73,7 @@ agent that wants to can get round it.
 | Only these are mounted: the project, the volumes of the agent, the allowlist and folders of the panel | Boundary, as strong as Docker and the kernel |
 | No root rights in the session | Boundary, as strong as Docker and the kernel |
 | Network filter | Barrier: DNS and every allowed host are ways out |
+| Read-only allowlist | Boundary, if the allowlist does not lie in the project directory of a session |
 | Read-only answers and settings of the owner panel | Boundary, if the project directory and the state folder do not lie in one another |
 | "An answer is not a permission" on the owner panel | Barrier: the agent is told so, nothing enforces it |
 | Shared Git hooks and project checks | Barrier: one Git option turns them off |

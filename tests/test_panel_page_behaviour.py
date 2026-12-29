@@ -20,8 +20,8 @@ from devenv_panel.units import UNITS  # noqa: E402
 
 NODE = shutil.which("node")
 RUNNER = REPOSITORY / "tests" / "page" / "run.js"
-# All cases together take about a second. Only a page that never stops gets here.
-NODE_SECONDS = 15
+# All cases together take a few seconds, more on a busy machine. Only a page that never stops gets here.
+NODE_SECONDS = 60
 
 
 def run_node(*arguments, stdin=b""):

@@ -566,6 +566,8 @@ function notifyAbout(entry) {
     notification.addEventListener('click', () => {
       window.focus();
       notification.close();
+      // The tab of an open dialog must stay: without it the dialog is not in view and still holds the whole page.
+      if (hasOpenDialog()) return;
       // Selected first: the card that was open before must not count as seen when the tab shows.
       selectCard(key);
       showTab(INBOX);
@@ -645,12 +647,19 @@ function panelFor(tab) {
     language: () => view.language,
     state: () => view.data,
     openTab,
-    redraw: () => renderUnit(tab),
+    // Also after a dialog was closed: only then a page without a valid key can hide what it shows.
+    redraw: () => {
+      renderUnit(tab);
+      showAccess();
+    },
+    hasAccess: () => Boolean(view.token),
     control: (name) => lookUp(CONTROLS, name, () => null)(),
+    read: (path, onDone) => read(path, (...result) => attempt(tab, 'onDone', () => onDone(...result))),
     write: (focusKey, path, body, onDone) => {
-      if (view.sending) return;
-      write({ focusKey, place: tab.root }, path, body, (code) => attempt(tab, 'onDone', () => onDone(code)));
+      if (view.sending) return false;
+      write({ focusKey, place: tab.root }, path, body, (...result) => attempt(tab, 'onDone', () => onDone(...result)));
       render();
+      return true;
     }
   });
 }
@@ -826,8 +835,13 @@ function handleLanguageClick(event) {
 
 /* Keys */
 
+// A dialog of a unit takes all keys itself.
+function hasOpenDialog() {
+  return document.querySelector('dialog[open]') !== null;
+}
+
 function handleKeys(event) {
-  if (!view.token || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (!view.token || hasOpenDialog() || event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.key === '?' && event.target.tagName !== 'INPUT') {
     event.preventDefault();
     openTab('help');
@@ -937,34 +951,48 @@ function showOffline(isOffline) {
   setText(byId('offline'), isOffline ? t('offline') : '');
 }
 
-// Returns '' when the write is done, else the error code.
-async function post(path, body) {
+// Returns [code, answer]: '' and the object of the answer when all is done, else the error code and null.
+async function ask(path, options) {
   try {
-    const response = await request(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    if (response.ok) return '';
+    const response = await request(path, options);
+    if (response.ok) return ['', await response.json()];
     const answer = await response.json().catch(() => ({}));
-    return String(answer.error || response.status);
+    return [String(answer.error || response.status), null];
   } catch {
-    return 'no-answer';
+    return ['no-answer', null];
   }
 }
 
-// One write at a time; the state is read again after it. `focusKey` names the pressed button in the node `place`, and
-// `card` is the cardKey of a write that belongs to a card. `onDone` gets '' when all is done, else an error code.
-async function write({ focusKey, place, card = null }, path, body, onDone) {
-  startSending(focusKey, place, card);
-  const code = await post(path, body);
-  endSending();
-  view.generation += 1;
-  if (code === 'forbidden') {
+function post(path, body) {
+  return ask(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+// For what is too long for the state. `onDone` is as in write().
+async function read(path, onDone) {
+  const { token } = view;
+  const [code, answer] = await ask(path);
+  onDone(code, answer);
+  if (code === 'forbidden' && token === view.token) {
     showTokenLine();
     return;
   }
-  onDone(code);
+  render();
+}
+
+// One write at a time; the state is read again after it. `focusKey` names the pressed button in the node `place`, and
+// `card` is the cardKey of a write that belongs to a card. `onDone` gets what ask() returns.
+async function write({ focusKey, place, card = null }, path, body, onDone) {
+  const { token } = view;
+  startSending(focusKey, place, card);
+  const [code, answer] = await post(path, body);
+  endSending();
+  view.generation += 1;
+  onDone(code, answer);
+  // As in fetchState(): the refusal of an old key says nothing about the new one.
+  if (code === 'forbidden' && token === view.token) {
+    showTokenLine();
+    return;
+  }
   render();
   poll();
 }
@@ -1001,10 +1029,20 @@ function endSending() {
 }
 
 function writeForCard(entry, focusKey, path, body, doneKey) {
-  if (view.sending) return;
   const card = cardKey(entry);
+  if (view.sending) {
+    // A second press of the button whose write runs asks for nothing new.
+    if (view.sending.card === card && view.sending.key === focusKey) return;
+    view.status = { card, code: 'busy' };
+    render();
+    return;
+  }
   view.status = null;
   write({ focusKey, place: byId('card-details'), card }, path, body, (code) => {
+    // The line about the address takes the place of the page then.
+    if (code === 'forbidden') return;
+    // A later press on this card was not sent, and that must stay in view.
+    if (view.status && view.status.card === card && view.status.code === 'busy') return;
     if (view.selected === card) view.status = code ? { card, code } : { card, key: doneKey };
   });
   render();
@@ -1039,10 +1077,17 @@ function showTokenLine() {
   view.token = null;
   clearTimeout(pollTimer);
   writeStored(TOKEN_STORAGE_KEY, null, 'sessionStorage');
-  byId('app').hidden = true;
-  byId('no-token').hidden = false;
+  showAccess();
   showOffline(false);
   showWaitingSignal();
+  if (hasOpenDialog()) render();
+}
+
+// Without a valid key the page shows only the line about the address. An open dialog stays: hidden, it would still hold
+// the whole page, and the text that the owner has typed there would be out of reach. The dialog itself says what to do.
+function showAccess() {
+  byId('app').hidden = !view.token && !hasOpenDialog();
+  byId('no-token').hidden = Boolean(view.token);
 }
 
 function connect() {
@@ -1051,8 +1096,7 @@ function connect() {
     showTokenLine();
     return;
   }
-  byId('app').hidden = false;
-  byId('no-token').hidden = true;
+  showAccess();
   view.generation += 1;
   poll();
 }

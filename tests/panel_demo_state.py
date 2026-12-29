@@ -37,6 +37,8 @@ class FakeState:
         self.workspace.mkdir(parents=True)
         self.state = self.root / "state"
         self.folder = self.state / SLUG
+        # The path only: `build` writes the file.
+        self.allowlist = self.root / "allowlist.txt"
         for folder in (self.state, self.folder, self.folder / "sessions", self.folder / "settings"):
             folder.mkdir(mode=0o700)
         self.sessions = []
@@ -191,6 +193,24 @@ TICKETS = {
 """,
     "T-1-old-notes": "# T-1\n\nNotes from before the status block.\n",
 }
+# With one line that the filter reads otherwise than it looks.
+DEMO_ALLOWLIST = """\
+# Hosts the sessions may reach. One per line.
+
+# --- Shop ---
+shop.example.com
+api.shop.example.com  # the prices
+192.0.2.0/24
+
+# --- Reports ---
+reports.example.com
+# old-reports.example.com
+198.51.100.7 198.51.100.8
+
+# --- Office ---
+192.168.10.0/24
+reports.example.com
+"""
 # What the owner starts on the host. The runner is a small stand-in for the one of a real workspace.
 HOST_RUN_TEMPLATE = "bash {workspace}/.agents/hostrun/run.sh {script}"
 HOST_FILES = {
@@ -310,6 +330,7 @@ def turn_off_and_remove(state, panel, addon_id):
 def build(root):
     state = FakeState(root)
     write_workspace(state.workspace)
+    state.allowlist.write_text(DEMO_ALLOWLIST, encoding="utf-8")
     claude = state.start_session("claude")
     codex = state.start_session("codex", role="review checkout")
     agy = state.start_session("agy")
@@ -339,7 +360,7 @@ def build(root):
 
 def panel_command(state):
     return ["python3", "-I", str(PANEL), "--workspace", str(state.workspace), "--state", str(state.state),
-            "--slug", SLUG, "--host-run", HOST_RUN_TEMPLATE]
+            "--slug", SLUG, "--allowlist", str(state.allowlist), "--host-run", HOST_RUN_TEMPLATE]
 
 
 def main(arguments):

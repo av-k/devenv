@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import stat
 
 from devenv_panel import safe_read
 
@@ -39,22 +40,41 @@ def write_replacing(folder, name, value):
         os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
 
 
-@contextlib.contextmanager
 def temporary_file(folder, name, value):
-    """The name of a complete file in the same folder; the name is gone at the end."""
+    """`temporary_bytes` with the JSON of `value`."""
+    return temporary_bytes(folder, name, json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+
+
+@contextlib.contextmanager
+def temporary_bytes(folder, name, content, like=None):
+    """The name of a complete file in the same folder; the name is gone at the end. `like` is the `os.stat` result of
+    a file whose owner, group and mode the new one must have; without it, only the owner can read it."""
     temporary = f".{name}.{secrets.token_hex(TEMPORARY_HEX_BYTES)}.tmp"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                          dir_fd=folder)
     try:
         with open(descriptor, "wb") as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+            stream.write(content)
             stream.flush()
+            if like is not None:
+                _take_rights(descriptor, like)
             # An empty answer file after a power cut could not be written again.
             os.fsync(descriptor)
         yield temporary
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary, dir_fd=folder)
+
+
+def _take_rights(descriptor, like):
+    made = os.fstat(descriptor)
+    if (made.st_uid, made.st_gid) != (like.st_uid, like.st_gid):
+        os.fchown(descriptor, like.st_uid, like.st_gid)
+    # After the owner: a change of the owner can take bits of the mode away.
+    os.fchmod(descriptor, stat.S_IMODE(like.st_mode))
+    made = os.fstat(descriptor)
+    if (made.st_uid, made.st_gid, made.st_mode) != (like.st_uid, like.st_gid, like.st_mode):
+        raise PermissionError("the new file cannot get the rights of the old one")
 
 
 def is_locked(folder, name):

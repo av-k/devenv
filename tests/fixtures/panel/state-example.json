@@ -5,6 +5,8 @@
   "workspace": {"path": "/home/dev/work/shop", "name": "shop"},
   "switches": {"inbox": true, "baseline": false, "old-tool": false},
   "host_run_configured": true,
+  "allowlist": {"path": "/home/dev/lists/allowlist.txt", "reason": null, "lines_on": 4,
+                "changed": "2026-12-20T09:15:00Z"},
   "sessions": [
     {
       "start": "devenv-shop-1a2b3c4d-claude-1.20261224T120301Z.9f3a11c0",

@@ -608,8 +608,10 @@ run_panel() {
     fi
     workspace="$(pwd -P)"
     # The slug is worked out here alone, so the panel and the sessions cannot disagree on the folder.
+    # The allowlist goes as one word: a path that starts with "-" must not read as an option. It is not checked
+    # here: the page says what is wrong with it.
     cmd=(python3 -I "${REPO_DIR}/panel/devenv-panel" --workspace "${workspace}" --state "${state}"
-         --slug "$(project_slug "${workspace}")")
+         --slug "$(project_slug "${workspace}")" "--allowlist=${ALLOWLIST}")
     [ -z "${port}" ] || cmd+=(--port "${port}")
     [ -z "${lang}" ] || cmd+=(--lang "${lang}")
     [ -z "${DEVENV_PANEL_HOST_RUN:-}" ] || cmd+=(--host-run "${DEVENV_PANEL_HOST_RUN}")

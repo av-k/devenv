@@ -11,7 +11,8 @@ not stop.
 
 The filter reads `allowlist.txt` when a session starts. It resolves each domain to addresses and
 keeps them. It takes literal IPv4 addresses and CIDR blocks as they are. A change of the file needs
-no new build: start a new session.
+no new build: start a new session. `DEVENV_ALLOWLIST_FILE` names another file, and you can
+[edit that one on the owner panel](owner-panel.md#edit-the-allowlist).
 
 Outgoing traffic is allowed to:
 

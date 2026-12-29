@@ -1,8 +1,9 @@
 """The HTTP server of the owner panel: the page, its files and the API.
 
-An answer steers an agent session, so a request must come from the page that the owner opened: every call of the
-API carries the token of this run, `Host` is the address of this server (a page of another site that points its own
-name at 127.0.0.1 has another one), and a write carries the page's `Origin`.
+An answer steers an agent session, and a saved allowlist opens the network for all of them. So a request must come from
+the page that the owner opened: every call of the API carries the token of this run, `Host` is the address of this
+server (a page of another site that points its own name at 127.0.0.1 has another one), and a write carries the page's
+`Origin`.
 """
 
 import hmac
@@ -17,7 +18,7 @@ import sys
 import threading
 import time
 
-from devenv_panel import cards
+from devenv_panel import allowlist, cards
 from devenv_panel.output import to_json, where_it_failed
 from devenv_panel.state import RequestRefused, encode_state
 from devenv_panel.units import UNITS, check_registry
@@ -35,6 +36,8 @@ CONNECTION_SECONDS = 5
 # Connections that are served at the same time; one more is closed at once. A browser opens six to one address.
 MAX_CONNECTIONS = 32
 MAX_BODY_BYTES = 16 * 1024
+# A path without an entry here takes at most MAX_BODY_BYTES.
+BODY_LIMITS = {"/api/allowlist/check": allowlist.MAX_BODY_BYTES, "/api/allowlist/save": allowlist.MAX_BODY_BYTES}
 CONTENT_LENGTH_PATTERN = re.compile(r"[0-9]{1,8}")
 
 HTML = "text/html; charset=utf-8"
@@ -52,7 +55,8 @@ CORE_FILES = {
     "/static/icon-waiting.svg": ("icon-waiting.svg", "image/svg+xml"),
 }
 API_PREFIX = "/api/"
-API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST"}
+API_METHODS = {"/api/state": "GET", "/api/answer": "POST", "/api/later": "POST", "/api/switch": "POST",
+               "/api/allowlist": "GET", "/api/allowlist/check": "POST", "/api/allowlist/save": "POST"}
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -65,7 +69,9 @@ HEADERS = {
 STATUS_BY_CODE = {
     "bad-request": 400, "forbidden": 403, "not-found": 404, "no-such-card": 404, "no-such-switch": 404,
     "description-changed": 404, "method-not-allowed": 405, "card-changed": 409, "already-answered": 409,
-    "not-answerable": 409, "session-not-connected": 409, "internal": 500,
+    "not-answerable": 409, "session-not-connected": 409, "allowlist-changed": 409, "allowlist-not-editable": 409,
+    "allowlist-invalid": 409, "allowlist-too-large": 409, "allowlist-busy": 409, "allowlist-not-written": 500,
+    "internal": 500,
 }
 
 
@@ -137,7 +143,8 @@ class PanelServer(ThreadingHTTPServer):
     """Every connection has a thread of its own: a browser keeps spare connections open, and with one thread a
     connection that sends nothing held every other request until its time was over. The panel's own folder is still
     read and written by one request at a time (`one_at_a_time`), so two writes cannot mix; the units are read
-    outside that lock. `port` 0 takes a free one. Raises ValueError for a page that is not complete.
+    outside that lock, and the allowlist has a lock of its own. `port` 0 takes a free one. Raises ValueError for a page
+    that is not complete.
     """
 
     # Another panel on the same port must fail, not share it.
@@ -234,6 +241,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_sender()
         if self.path == "/api/state":
             return JSON, self._state()
+        if self.path == "/api/allowlist" and self.server.panel.allowlist:
+            return JSON, to_json(self.server.panel.allowlist.read())
         if self.path in self.server.page_files:
             return self._page_file()
         raise RequestRefused("not-found")
@@ -249,8 +258,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_method("POST")
         self._check_sender()
         self._check_header("Origin", f"http://{self.server.host}")
-        request = self._read_json_body()
+        request = self._read_json_body(BODY_LIMITS.get(self.path, MAX_BODY_BYTES))
         panel = self.server.panel
+        if self.path in BODY_LIMITS and panel.allowlist:
+            call = panel.allowlist.save if self.path == "/api/allowlist/save" else panel.allowlist.check
+            return JSON, to_json({"ok": True, **call(request)})
         writes = {"/api/answer": panel.answer, "/api/later": panel.set_later, "/api/switch": panel.set_switch}
         if self.path not in writes:
             raise RequestRefused("not-found")
@@ -274,17 +286,17 @@ class _Handler(BaseHTTPRequestHandler):
         if len(given) != 1 or not hmac.compare_digest(given[0].encode("utf-8", "replace"), expected.encode("utf-8")):
             raise RequestRefused("forbidden")
 
-    def _read_json_body(self):
+    def _read_json_body(self, most_bytes):
         lengths = self.headers.get_all("Content-Length", [])
         content_types = self.headers.get_all("Content-Type", [])
         if len(content_types) != 1 or content_types[0].partition(";")[0].strip().lower() != "application/json":
             raise RequestRefused("bad-request")
-        if len(lengths) != 1 or not CONTENT_LENGTH_PATTERN.fullmatch(lengths[0]) or int(lengths[0]) > MAX_BODY_BYTES:
+        if len(lengths) != 1 or not CONTENT_LENGTH_PATTERN.fullmatch(lengths[0]) or int(lengths[0]) > most_bytes:
             raise RequestRefused("bad-request")
         if "Transfer-Encoding" in self.headers:
             raise RequestRefused("bad-request")
         body = self.rfile.read(int(lengths[0]))
-        request, errors = cards.parse_json_object(body)
+        request, errors = cards.parse_json_object(body, most_bytes)
         if len(body) != int(lengths[0]) or errors:
             raise RequestRefused("bad-request")
         return request

@@ -5,6 +5,7 @@
 // it does not know is an error.
 
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'link', 'meta']);
+const LINE_HEIGHT = 20; // of a <textarea>
 const FOCUSABLE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'SUMMARY', 'TEXTAREA']);
 const MARKUP = new RegExp([
   /<!--[\s\S]*?-->|<![^>]*>/.source, // a comment or the doctype
@@ -42,7 +43,10 @@ class Element extends Node {
     this.childNodes = [];
     this.attributes = new Map();
     this.listeners = new Map();
-    this.value = '';
+    this.text = '';
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.scrolled = 0;
     const { attributes } = this;
     this.dataset = new Proxy({}, {
       get: (_, name) => attributes.get(`data-${dashed(String(name))}`),
@@ -88,6 +92,52 @@ class Element extends Node {
   set disabled(value) {
     this.toggleBoolean('disabled', value);
     if (value && this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+  }
+
+  // Of a field. A new value puts the caret at its end, as in a browser.
+  get value() { return this.text; }
+
+  set value(value) {
+    if (this.text === String(value)) return;
+    this.text = String(value);
+    this.setSelectionRange(this.text.length, this.text.length);
+  }
+
+  // Of a <textarea> that wraps no line.
+  get clientHeight() { return Number(this.rows || 2) * LINE_HEIGHT; }
+  get scrollHeight() { return Math.max(this.clientHeight, this.text.split('\n').length * LINE_HEIGHT); }
+  get scrollTop() { return this.scrolled; }
+  set scrollTop(value) { this.scrolled = Math.min(Math.max(0, value), this.scrollHeight - this.clientHeight); }
+
+  // Whether the line with this number, from 1, is in view.
+  isLineInView(number) {
+    const top = (number - 1) * LINE_HEIGHT;
+    return top >= this.scrollTop && top + LINE_HEIGHT <= this.scrollTop + this.clientHeight;
+  }
+
+  get open() { return this.attributes.has('open'); }
+
+  // Of a <dialog>. The nodes outside an open one still take clicks here: in a browser they do not.
+  showModal() {
+    if (this.tagName !== 'DIALOG' || this.open || !this.isConnected()) throw new Error('no dialog to show');
+    this.toggleBoolean('open', true);
+  }
+
+  close() {
+    if (!this.open) return;
+    this.toggleBoolean('open', false);
+    if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    setImmediate(() => this.ownerDocument.dispatch(this, 'close'));
+  }
+
+  // In the document or not, with or without a hidden node on the way.
+  isConnected() {
+    return this.ownerDocument.documentElement.contains(this);
+  }
+
+  // Without a look at the nodes above it.
+  isVisible() {
+    return !this.hidden && (this.tagName !== 'DIALOG' || this.open);
   }
 
   toggleBoolean(name, isOn) {
@@ -168,19 +218,24 @@ class Element extends Node {
     return this.querySelectorAll(selector)[0] || null;
   }
 
-  // Connected to the document, with no hidden node on the way.
+  // Connected to the document, with no hidden node and no closed dialog on the way.
   isShown() {
     let at = this;
-    while (at && !at.hidden) {
+    while (at && at.isVisible()) {
       if (at === this.ownerDocument.documentElement) return true;
       at = at.parentElement;
     }
     return false;
   }
 
-  focus() {
+  // The focus alone scrolls a field to its caret.
+  focus({ preventScroll = false } = {}) {
     const canFocus = FOCUSABLE_TAGS.has(this.tagName) || this.attributes.has('tabindex');
-    if (canFocus && !this.disabled && this.isShown()) this.ownerDocument.activeElement = this;
+    if (!canFocus || this.disabled || !this.isShown()) return;
+    this.ownerDocument.activeElement = this;
+    if (this.tagName !== 'TEXTAREA' || preventScroll) return;
+    const caretLine = this.text.slice(0, this.selectionEnd).split('\n').length;
+    if (!this.isLineInView(caretLine)) this.scrollTop = (caretLine - 1) * LINE_HEIGHT;
   }
 
   click() {
@@ -196,7 +251,10 @@ class Element extends Node {
 
   scrollIntoView() {}
 
-  setSelectionRange() {}
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
 }
 
 class Document {

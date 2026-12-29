@@ -80,10 +80,10 @@ ANSWER_KEYS = (*REQUIRED_ANSWER_KEYS, "choice", "choice_label", "text", "seen")
 CLOSING_NOTE_KEYS = ("format", "card", "closed", "reason")
 
 
-def parse_json_object(file_bytes):
+def parse_json_object(file_bytes, most_bytes=MAX_FILE_BYTES):
     """Returns (object, []), or (None, errors) for anything that is not one JSON object within the limits."""
-    if len(file_bytes) > MAX_FILE_BYTES:
-        return None, [f"the file: larger than {MAX_FILE_BYTES} bytes"]
+    if len(file_bytes) > most_bytes:
+        return None, [f"the file: larger than {most_bytes} bytes"]
     too_deep = f"the file: nested deeper than {MAX_JSON_DEPTH} levels"
     try:
         data = json.loads(file_bytes.decode("utf-8"), object_pairs_hook=_object_with_unique_keys,

@@ -74,7 +74,7 @@ def read_file(parent, name, most_bytes):
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
         if status.st_size > most_bytes:
             raise Refused("too-large")
-        return _read_at_most(descriptor, most_bytes)
+        return read_at_most(descriptor, most_bytes)
     finally:
         os.close(descriptor)
 
@@ -101,7 +101,7 @@ def _is_link(path, parent):
         return False
 
 
-def _read_at_most(descriptor, most_bytes):
+def read_at_most(descriptor, most_bytes):
     """The size was checked, but a file can grow while it is read."""
     chunks = []
     left = most_bytes + 1

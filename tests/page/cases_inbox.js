@@ -124,4 +124,42 @@ module.exports = (it) => {
     await page.poll();
     assert.strictEqual(textOf(details(page)), 'There are no open questions. How the panel works');
   });
+
+  it('should say that an answer was not sent while another request runs, and keep the choice', async (page) => {
+    await page.start();
+    const release = page.holdAnswers();
+    await page.openTab('addons');
+    await page.click(page.tab('addons').querySelector('.switch'));
+    await page.openTab('inbox');
+    await page.click(option(page, 2));
+    await page.click(sendButton(page));
+    assert.strictEqual(textOf(page.byId('card-status')),
+      '! Another request of this page was still running, so this one was not sent. Press the button again.');
+    assert.deepStrictEqual(page.writes.map(([path]) => path), ['/api/switch']);
+    await release();
+    await page.click(sendButton(page));
+    assert.deepStrictEqual(page.writes.map(([path]) => path), ['/api/switch', '/api/answer']);
+  });
+
+  it('should not say "sent" in the place of a second request that was not sent', async (page) => {
+    await page.start();
+    await page.click(option(page, 2));
+    const release = page.holdAnswers();
+    await page.click(sendButton(page));
+    await page.click(page.button(details(page), 'Later'));
+    await release();
+    assert.deepStrictEqual(page.writes.map(([path]) => path), ['/api/answer']);
+    assert(textOf(page.byId('card-status')).includes('so this one was not sent'));
+  });
+
+  it('should ignore a second Enter while the answer is on its way', async (page) => {
+    await page.start();
+    await page.click(option(page, 2));
+    const release = page.holdAnswers();
+    await page.press('Enter');
+    await page.press('Enter');
+    assert.strictEqual(page.writes.length, 1);
+    assert.strictEqual(textOf(page.byId('card-status')), '');
+    await release();
+  });
 };

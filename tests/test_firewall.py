@@ -17,6 +17,11 @@ import unittest
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPOSITORY / "panel"))
+
+from devenv_panel import allowlist  # noqa: E402
+
 FIREWALL = REPOSITORY / "init-firewall.sh"
 STAND_INS = ("iptables", "ip6tables", "ipset", "getent", "ip")
 TEXT_TOOLS = ("awk", "sed", "sort", "tr")
@@ -166,6 +171,35 @@ class FirewallTests(unittest.TestCase):
             ["-A", "OUTPUT", "-m", "set", "--match-set", "devenv-allow", "dst", "-j", "ACCEPT"],
             ["-A", "OUTPUT", "-m", "limit", "--limit", "10/min", "-j", "LOG", "--log-prefix", "devenv-deny: "],
             ["-A", "OUTPUT", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"]])
+
+    def test_should_read_a_line_as_the_editor_of_the_owner_panel_says(self):
+        """For each line: what the script hands on, to which program, and the rule of the editor that it breaks."""
+        for line, value, program, fault in (
+                ("shop.example.com", "shop.example.com", "getent", None),
+                ("  shop.example.com\t# the shop", "shop.example.com", "getent", None),
+                ("shop.example.com#the shop", "shop.example.com", "getent", None),
+                ("a.example b.example", "a.exampleb.example", "getent", "space-inside"),
+                ("192.0.2.7\t192.0.2.8", "192.0.2.7192.0.2.8", "ipset", "space-inside"),
+                ("a\x0b.exa\x0cmple", "a.example", "getent", "hidden-character"),
+                ("shop.example.com\u00a0", "shop.example.com\u00a0", "getent", "bad-name"),
+                ("https://shop.example.com/a", "https://shop.example.com/a", "getent", "scheme"),
+                ("*.example.com", "*.example.com", "getent", "wildcard"),
+                ("2001:db8::1", "2001:db8::1", "getent", "ipv6"),
+                ("0x7f000001", "0x7f000001", "getent", "numeric-name"),
+                ("192.0.2.7", "192.0.2.7", "ipset", None),
+                ("198.51.100.0/24 # range", "198.51.100.0/24", "ipset", None),
+                ("198.51.100.7/24", "198.51.100.7/24", "ipset", "host-bits"),
+                ("0.0.0.0/0", "0.0.0.0/0", "ipset", "bad-prefix"),
+                ("300.1.1.1", "300.1.1.1", "ipset", "bad-address"),
+                ("", "", None, None), (" \t", "", None, None), ("# shop.example.com", "", None, None),
+                (" # a # b", "", None, None)):
+            with self.subTest(line=line):
+                (self.root / "calls").unlink(missing_ok=True)
+                self.start(line)
+                asked = [["getent", call[-1]] for call in self.calls("getent")]
+                added = [["ipset", call[-1]] for call in self.calls("ipset") if call[:2] == ["-exist", "add"]]
+                self.assertEqual(asked + added, [[program, value]] if program else [])
+                self.assertEqual((allowlist.filter_value(line), allowlist.line_fault(line)), (value, fault))
 
     def test_should_open_port_53_only_to_the_resolvers_of_the_container(self):
         result = self.start("192.0.2.7", resolv_conf=(

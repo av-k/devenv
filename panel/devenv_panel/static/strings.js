@@ -115,7 +115,8 @@ const PANEL_STRINGS = {
       'session-not-connected': '! The connection to this session is lost: nothing was sent.',
       'no-such-switch': '! There is no such switch now. A stored value can only be removed: “By default”.',
       'description-changed': '! The description changed while you were looking. Read it again and choose once more.',
-      'no-answer': '! The panel did not respond. Look at the card before you send again.'
+      'no-answer': '! The panel did not respond. Look at the card before you send again.',
+      busy: '! Another request of this page was still running, so this one was not sent. Press the button again.'
     },
     closing: {
       taken: 'taken by the session',
@@ -235,7 +236,8 @@ const PANEL_STRINGS = {
       'session-not-connected': '! Связь с этой сессией потеряна: ничего не отправлено.',
       'no-such-switch': '! Такого переключателя сейчас нет. Сохранённое значение можно только убрать: «По умолчанию».',
       'description-changed': '! Описание изменилось, пока вы смотрели. Прочитайте его снова и выберите ещё раз.',
-      'no-answer': '! Пульт не откликнулся. Проверьте карточку, прежде чем отправлять снова.'
+      'no-answer': '! Пульт не откликнулся. Проверьте карточку, прежде чем отправлять снова.',
+      busy: '! Другой запрос этой страницы ещё выполнялся, поэтому этот не отправлен. Нажмите кнопку ещё раз.'
     },
     closing: {
       taken: 'забрана сессией',

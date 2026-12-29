@@ -14,7 +14,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "panel"))
 
-from devenv_panel import board, cards, safe_read  # noqa: E402
+from devenv_panel import allowlist, board, cards, safe_read  # noqa: E402
 
 STATIC = REPOSITORY / "panel" / "devenv_panel" / "static"
 UNITS = sorted(path.stem for path in (STATIC / "units").glob("*.js"))
@@ -275,6 +275,16 @@ class PageTextsTest(unittest.TestCase):
         problems = set(safe_read.PROBLEMS) | own
         for language, texts in self.units["addons"][0].items():
             self.assertEqual(problems - set(texts["problems"]), set(), language)
+
+    def test_should_have_a_text_for_every_word_of_the_allowlist(self):
+        rules = {*allowlist.RULES, *allowlist.WARNINGS, allowlist.NO_LINES_ON}
+        for language, texts in self.units["addons"][0].items():
+            self.assertEqual(set(texts["allowlistReasons"]), set(allowlist.REASONS), language)
+            self.assertEqual(set(texts["allowlistRules"]), rules, language)
+            self.assertLessEqual(set(allowlist.ERROR_CODES), set(texts["allowlistErrors"]), language)
+            for text in (texts["allowlistReasons"]["too-large"], texts["allowlistErrors"]["allowlist-too-large"]):
+                self.assertIn(f" {allowlist.MAX_FILE_BYTES // 1024} ", text, language)
+            self.assertIn(str(allowlist.KEPT_COPIES), texts["allowlistCopies"], language)
 
     def test_should_link_only_to_parts_that_are_there(self):
         scripts = self.script + "".join(script for _, script in self.units.values())

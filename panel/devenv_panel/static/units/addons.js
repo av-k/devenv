@@ -33,6 +33,106 @@
       noNotices: 'No notices.',
       startFolder: 'Start folder:',
 
+      allowlistTitle: 'Allowed hosts',
+      allowlistWhat: 'The network filter lets the sessions reach the hosts on this list. It counts for every project whose sessions use this file.',
+      allowlistOn: 'Lines switched on: {n}',
+      allowlistChanged: 'last change: {time}',
+      allowlistEdit: 'Edit',
+      allowlistView: 'View',
+      allowlistCounts: 'A change counts for new sessions that use this file. Running sessions keep the list they started with.',
+      allowlistCopies: 'Before each save the old text goes to this folder, which keeps the newest 10:',
+      allowlistOwnFile: 'To edit a list here, copy it to a folder outside the clone and your projects. Set `DEVENV_ALLOWLIST_FILE` in `.env.local` to the full path of the copy. Then start the panel again.',
+      address: 'Add an address',
+      addressHint: 'host, IPv4 address or range',
+      addressGroup: 'Place in the file',
+      endOfFile: 'the end of the file',
+      add: 'Add to the text',
+      allowlistText: 'The whole file, one entry on a line',
+      check: 'Check',
+      save: 'Save',
+      close: 'Close',
+      unsaved: 'The text has changes that are not saved.',
+      unsavedSaving: 'A save is still running. It can still finish when you leave now, and what you changed since then is lost.',
+      discard: 'Drop the changes and close',
+      unsavedUnsure: 'It is not known whether the text that you sent is saved. The file can hold it, or still get it, and the text here is another one.',
+      keepEditing: 'Keep editing',
+      addressMissing: '! Type an address first.',
+      placeLost: 'choose a place again',
+      placeMissing: '! It is not clear any more which heading you chose. Choose the place again.',
+      placeWithLine: '{title} (line {n})',
+      addressAdded: 'The line is in the text below. Nothing is saved yet: check the text first.',
+      checkedSame: 'Checked: the text is the same as the file.',
+      checkedBad: '✗ Correct the errors below, then check again.',
+      checkedGood: '✓ Checked. Nothing is saved yet: look at the changes, then save.',
+      savingNow: 'The text that you checked is being saved.',
+      savedCopy: '✓ Saved. New sessions that use this file get this list. The old text is in {path}',
+      savedNoAnswer: '✓ Saved: the panel did not respond, but the file holds the text that you sent. New sessions that use this file get this list.',
+      readingAgain: 'The panel did not respond. The page reads the file again to see whether your text is saved.',
+      saveUnknown: '! The panel did not respond, so it is not known whether your text is saved. Copy your text, close this window and open it again: it then shows the file as it is.',
+      noAccess: '! The panel does not accept this page any more: it was probably started again. Your text is still here. Copy it. Then open the address that `devenv panel` printed: in this same browser tab, and with the same port, the window and the text stay.',
+      notShown: 'and {n} more are not shown',
+      errorsTitle: 'Errors ({n})',
+      warningsTitle: 'Warnings ({n})',
+      changesTitle: 'What changes in the file ({n})',
+      changesNone: 'No line changes.',
+      endChanged: 'The line break at the end of the file changes.',
+      linesOnAfter: 'Lines switched on after the save: {n}',
+      problemLine: 'Line {n}',
+      problemError: '✗ error',
+      problemWarning: '! warning',
+      filterReads: 'The filter reads:',
+      emptyLine: '(empty line)',
+      changedLine: 'line {n}',
+
+      allowlistReasons: {
+        'not-a-full-path': 'The path is not a full path. Set `DEVENV_ALLOWLIST_FILE` to a path that starts with `/`.',
+        missing: 'There is no file at this path, so no session with this path starts.',
+        unreadable: 'The file or its folder cannot be read.',
+        'not-a-regular-file': 'This is not a regular file, so no session with this path starts.',
+        'too-large': 'The file is over 128 KiB, so it is not shown here. The sessions still use it.',
+        'symbolic-link': 'View only: the path is a symbolic link. Set `DEVENV_ALLOWLIST_FILE` to the file itself.',
+        'more-than-one-link': 'View only: the file has more than one hard link, so a save would part it from the other names.',
+        'file-of-the-clone': 'View only: this file belongs to the clone of devenv, and a change would get in the way of its next update.',
+        'inside-project': 'View only: the path leads through the project directory, so a session can change the list. Move the file out of the project.',
+        'other-owner': 'View only: the file belongs to another user.',
+        'read-only': 'View only: you have no right to write the file.',
+        'folder-read-only': 'View only: you have no right to write in the folder of the file.',
+        'byte-order-mark': 'View only: the file starts with a byte order mark, which a text field would lose.',
+        nul: 'View only: the file holds a NUL character.',
+        'carriage-return': 'View only: the file has Windows line ends (CR), which a text field would change. Convert it to LF first.',
+        'not-utf8': 'View only: the file is not in UTF-8. Characters that cannot be read are shown as �.'
+      },
+      allowlistRules: {
+        'hidden-character': 'The line holds a control character or a mark that changes the direction of the text.',
+        'space-inside': 'White space inside an entry: write one entry on a line.',
+        scheme: 'Write only the host name, without `https://`.',
+        wildcard: 'There are no wildcards: write each host name.',
+        ipv6: 'The filter knows only IPv4 addresses.',
+        path: 'Write only the host name, without a path.',
+        port: 'Write only the host or the address, without a port. The filter opens all ports.',
+        'bad-name': 'This is no host name: use the letters a–z, digits and “-”, with a dot between the parts.',
+        'numeric-name': 'The last part of a host name needs a letter and must not be a number.',
+        'bad-address': 'This is no IPv4 address: write four numbers from 0 to 255, without a zero in front.',
+        'bad-prefix': 'After `/` there must be a number from 1 to 32.',
+        'host-bits': 'A range must start with its first address, as in `192.0.2.0/24`.',
+        'no-lines-on': 'No line is switched on. No session would start with this list.',
+        'local-network': 'A local network or this machine: all ports of it are open to the sessions.',
+        'wide-range': 'A wide range: more than 65 536 addresses.',
+        repeated: 'The same entry stands on line {other} already.'
+      },
+      allowlistErrors: {
+        'bad-request': '! The panel did not accept the text. It can be too large.',
+        'no-answer': '! The panel did not respond, and nothing is changed. Try again, or close this window and open it again.',
+        forbidden: '! The page had an old key, so the panel did nothing. Try again, or close this window and open it again.',
+        'not-found': '! This panel was started without an allowlist. Start it with `devenv panel`.',
+        'allowlist-changed': '! The file is not as it was when this window read it, so nothing is saved now. Copy your text, close this window and open it again.',
+        'allowlist-not-editable': '! The file cannot be edited any more, so nothing is saved. Copy your text, close this window and open it again to see why.',
+        'allowlist-invalid': '! The text has errors, so nothing is saved. Check it again.',
+        'allowlist-too-large': '! The text is over 128 KiB, so nothing is saved.',
+        'allowlist-busy': '! Another panel is saving the list, or its folder cannot be locked. Nothing is saved. Try again.',
+        'allowlist-not-written': '! The file could not be written, and the old one is still in place. The terminal of the panel says why.'
+      },
+
       sources: {
         session: 'Session',
         workspace: 'Workspace'
@@ -94,6 +194,106 @@
       noNotices: 'Замечаний нет.',
       startFolder: 'Папка запуска:',
 
+      allowlistTitle: 'Разрешённые адреса',
+      allowlistWhat: 'Сетевой фильтр пускает сессии к адресам из этого списка. Он действует для всех проектов, чьи сессии берут этот файл.',
+      allowlistOn: 'Включено строк: {n}',
+      allowlistChanged: 'последнее изменение: {time}',
+      allowlistEdit: 'Изменить',
+      allowlistView: 'Посмотреть',
+      allowlistCounts: 'Изменение действует для новых сессий, которые берут этот файл. Запущенные сессии работают со списком, с которым начали.',
+      allowlistCopies: 'Перед каждым сохранением прежний текст попадает в эту папку, в ней остаются 10 последних:',
+      allowlistOwnFile: 'Чтобы менять список здесь, скопируйте его в папку вне клона и ваших проектов. В `.env.local` укажите в `DEVENV_ALLOWLIST_FILE` полный путь к копии. Затем запустите пульт заново.',
+      address: 'Добавить адрес',
+      addressHint: 'имя хоста, адрес или диапазон IPv4',
+      addressGroup: 'Место в файле',
+      endOfFile: 'конец файла',
+      add: 'Добавить в текст',
+      allowlistText: 'Весь файл, по одной записи в строке',
+      check: 'Проверить',
+      save: 'Сохранить',
+      close: 'Закрыть',
+      unsaved: 'В тексте есть несохранённые изменения.',
+      unsavedSaving: 'Сохранение ещё идёт. Оно может завершиться и после выхода, а то, что вы изменили после нажатия, пропадёт.',
+      discard: 'Отбросить изменения и закрыть',
+      unsavedUnsure: 'Неизвестно, сохранён ли отправленный текст. Он может быть в файле или ещё попасть туда, а здесь сейчас другой текст.',
+      keepEditing: 'Продолжить правку',
+      addressMissing: '! Сначала введите адрес.',
+      placeLost: 'выберите место снова',
+      placeMissing: '! Уже не ясно, какой заголовок вы выбрали. Выберите место снова.',
+      placeWithLine: '{title} (строка {n})',
+      addressAdded: 'Строка добавлена в текст ниже. Ещё ничего не сохранено: сначала проверьте текст.',
+      checkedSame: 'Проверено: текст совпадает с файлом.',
+      checkedBad: '✗ Исправьте ошибки ниже и проверьте снова.',
+      checkedGood: '✓ Проверено. Ещё ничего не сохранено: посмотрите изменения и сохраните.',
+      savingNow: 'Проверенный текст сохраняется.',
+      savedCopy: '✓ Сохранено. Новые сессии, которые берут этот файл, получат этот список. Прежний текст: {path}',
+      savedNoAnswer: '✓ Сохранено: пульт не откликнулся, но в файле тот текст, который вы отправили. Новые сессии, которые берут этот файл, получат этот список.',
+      readingAgain: 'Пульт не откликнулся. Страница перечитывает файл, чтобы узнать, сохранён ли текст.',
+      saveUnknown: '! Пульт не откликнулся, поэтому неизвестно, сохранён ли текст. Скопируйте свой текст, закройте окно и откройте снова: в нём будет файл как он есть.',
+      noAccess: '! Пульт больше не принимает эту страницу: скорее всего, его запустили заново. Ваш текст остался здесь. Скопируйте его. Затем откройте адрес, который напечатала команда `devenv panel`: в этой же вкладке браузера и с тем же портом окно и текст сохранятся.',
+      notShown: 'и ещё {n} не показано',
+      errorsTitle: 'Ошибки ({n})',
+      warningsTitle: 'Предупреждения ({n})',
+      changesTitle: 'Что изменится в файле ({n})',
+      changesNone: 'Строки не меняются.',
+      endChanged: 'Меняется перевод строки в конце файла.',
+      linesOnAfter: 'Включено строк после сохранения: {n}',
+      problemLine: 'Строка {n}',
+      problemError: '✗ ошибка',
+      problemWarning: '! предупреждение',
+      filterReads: 'Фильтр прочитает:',
+      emptyLine: '(пустая строка)',
+      changedLine: 'строка {n}',
+
+      allowlistReasons: {
+        'not-a-full-path': 'Это не полный путь. Укажите в `DEVENV_ALLOWLIST_FILE` путь, который начинается с `/`.',
+        missing: 'По этому пути нет файла, поэтому сессии с ним не запускаются.',
+        unreadable: 'Файл или его папку не удаётся прочитать.',
+        'not-a-regular-file': 'Это не обычный файл, поэтому сессии с этим путём не запускаются.',
+        'too-large': 'Файл больше 128 КиБ, поэтому здесь не показан. Сессии по-прежнему его используют.',
+        'symbolic-link': 'Только просмотр: путь — символическая ссылка. Укажите в `DEVENV_ALLOWLIST_FILE` сам файл.',
+        'more-than-one-link': 'Только просмотр: у файла больше одной жёсткой ссылки, и сохранение отделило бы его от других имён.',
+        'file-of-the-clone': 'Только просмотр: этот файл принадлежит клону devenv, и правка помешала бы его следующему обновлению.',
+        'inside-project': 'Только просмотр: путь проходит через папку проекта, поэтому сессия может изменить список. Перенесите файл из проекта.',
+        'other-owner': 'Только просмотр: файл принадлежит другому пользователю.',
+        'read-only': 'Только просмотр: у вас нет права записи в файл.',
+        'folder-read-only': 'Только просмотр: у вас нет права записи в папку файла.',
+        'byte-order-mark': 'Только просмотр: файл начинается с метки порядка байтов, текстовое поле её потеряло бы.',
+        nul: 'Только просмотр: в файле есть символ NUL.',
+        'carriage-return': 'Только просмотр: в файле переводы строк Windows (CR), текстовое поле изменило бы их. Сначала преобразуйте их в LF.',
+        'not-utf8': 'Только просмотр: файл не в UTF-8. Символы, которые не удалось прочитать, показаны как �.'
+      },
+      allowlistRules: {
+        'hidden-character': 'В строке есть управляющий символ или метка, которая меняет направление текста.',
+        'space-inside': 'Пробел внутри записи: пишите по одной записи в строке.',
+        scheme: 'Пишите только имя хоста, без `https://`.',
+        wildcard: 'Масок нет: напишите каждое имя хоста.',
+        ipv6: 'Фильтр знает только адреса IPv4.',
+        path: 'Пишите только имя хоста, без пути.',
+        port: 'Пишите только хост или адрес, без порта. Фильтр открывает все порты.',
+        'bad-name': 'Это не имя хоста: нужны буквы a–z, цифры и «-», части разделяются точкой.',
+        'numeric-name': 'В последней части имени хоста нужна буква, и она не может быть числом.',
+        'bad-address': 'Это не адрес IPv4: напишите четыре числа от 0 до 255, без нуля в начале.',
+        'bad-prefix': 'После `/` должно стоять число от 1 до 32.',
+        'host-bits': 'Диапазон должен начинаться со своего первого адреса, как `192.0.2.0/24`.',
+        'no-lines-on': 'Нет ни одной включённой строки. С таким списком сессии не запустятся.',
+        'local-network': 'Локальная сеть или этот компьютер: сессиям открыты все его порты.',
+        'wide-range': 'Широкий диапазон: больше 65 536 адресов.',
+        repeated: 'Та же запись уже стоит в строке {other}.'
+      },
+      allowlistErrors: {
+        'bad-request': '! Пульт не принял текст. Возможно, он слишком большой.',
+        'no-answer': '! Пульт не откликнулся, ничего не изменено. Попробуйте ещё раз или закройте окно и откройте снова.',
+        forbidden: '! У страницы был старый ключ, поэтому пульт ничего не сделал. Попробуйте ещё раз или закройте окно и откройте снова.',
+        'not-found': '! Этот пульт запущен без списка адресов. Запустите его командой `devenv panel`.',
+        'allowlist-changed': '! Файл уже не такой, каким его прочитало это окно, поэтому сейчас ничего не сохранено. Скопируйте свой текст, закройте окно и откройте снова.',
+        'allowlist-not-editable': '! Файл больше нельзя менять здесь, поэтому ничего не сохранено. Скопируйте свой текст, закройте окно и откройте снова: там будет причина.',
+        'allowlist-invalid': '! В тексте есть ошибки, поэтому ничего не сохранено. Проверьте его снова.',
+        'allowlist-too-large': '! Текст больше 128 КиБ, поэтому ничего не сохранено.',
+        'allowlist-busy': '! Другой пульт сохраняет список, или его папку не удаётся заблокировать. Ничего не сохранено. Попробуйте ещё раз.',
+        'allowlist-not-written': '! Файл не удалось записать, прежний остался на месте. Причина — в терминале пульта.'
+      },
+
       sources: {
         session: 'Сессия',
         workspace: 'Рабочая папка'
@@ -137,13 +337,34 @@
   };
   const LAST_ORDER = 9999;
   const MOST_NAMED_SESSIONS = 10;
+  // The reasons that a copy in another place helps against.
+  const REASONS_FOR_A_COPY = ['file-of-the-clone', 'inside-project'];
+  // Of each list in the dialog. A file of 128 KiB can have 131 072 lines, and no browser takes that many nodes at once.
+  const MOST_SHOWN_ITEMS = 500;
+  // # --- title ---, and a row of dashes alone is no title
+  const HEADING = /^#(?=.*[^-\s])[ \t]*-{3}[ \t]*(\S(?:.*\S)?)[ \t]*-{3}[ \t]*$/;
+  const LOST_PLACE = 'lost';
   const {
-    agentName, button, clockTime, el, goTo, lookUp, renderWhenChanged, setText, shortName, showStatus, switchButton
+    agentName, button, clockTime, el, fill, goTo, lookUp, nodeByFocusKey, renderWhenChanged, setText, shortName,
+    showStatus, switchButton
   } = devenvPanel.ui;
 
   let panel = null; // set by every render
   let nodes = null; // the nodes that stay, made by the first render
   let writeResult = null; // the error code of the last click on a switch, '' when it was saved
+  let switchClicks = 0; // so that the end of an earlier write says nothing in the place of a later click
+  // The dialog of the allowlist. The text itself is only in its field: no render writes there.
+  const editor = {
+    opening: 0, // grows when the dialog opens and closes, so that a late answer for an earlier opening is dropped
+    edits: 0, // grows with every change of the text, so that a late answer to a check of an older text is dropped
+    file: null, // what the panel said of the file; its text and digest are those of the last save here
+    checked: null, // {text, answer} of the check of the text as it is now
+    saving: null, // the text of a save that still runs
+    unsure: null, // the text of a save that ended without an answer; only a later save settles it
+    headings: [], // {title, line, number} of the headings in the text as it was at the last render
+    message: null, // {key, values, isBad} with the key of a text, or {code} with an error code
+    isAsking: false // whether the question about the unsaved changes is in view
+  };
 
   function t(key, values) {
     return panel.t(key, values);
@@ -157,6 +378,8 @@
     panel = givenPanel;
     if (!nodes) nodes = addNodes(root);
     showStaticTexts();
+    showAllowlist();
+    showEditor();
     const known = (entry && entry.data) || addonsFromSwitches();
     const addons = known.map(withCurrentSwitch).map(withConnections)
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
@@ -205,8 +428,10 @@
     const noticesTitle = el('h2', 'section');
     noticesTitle.tabIndex = -1;
     const notices = el('ul', 'plain-list');
-    root.append(table, status, explanation, noticesTitle, notices);
-    return { head, rows, status, explanation, noticesTitle, notices };
+    const allowlist = el('div', 'box allowlist');
+    const dialog = editorNodes();
+    root.append(allowlist, table, status, explanation, noticesTitle, notices, dialog.dialog);
+    return { head, rows, status, explanation, noticesTitle, notices, allowlist, ...dialog };
   }
 
   function showStaticTexts() {
@@ -326,8 +551,13 @@
   }
 
   function sendSwitch(focusKey, body) {
-    writeResult = null;
-    panel.write(focusKey, '/api/switch', body, (code) => { writeResult = code; });
+    switchClicks += 1;
+    const click = switchClicks;
+    const isSent = panel.write(focusKey, '/api/switch', body, (code) => {
+      if (click === switchClicks) writeResult = code === 'forbidden' ? null : code;
+    });
+    writeResult = isSent ? null : 'busy';
+    panel.redraw();
   }
 
   /* Reports of the sessions: what a session says about a tool. A summary is its own text. */
@@ -387,6 +617,483 @@
   function noticeSource({ source, start }) {
     const word = lookUp(panel.table('sources'), source);
     return start ? `${word} · ${sessionOfStart(start)}` : word;
+  }
+
+  /* The allowlist: a block that only the panel fills, never a description of the workspace, and its dialog */
+
+  // A panel that was started without the path of the list gives no summary.
+  function showAllowlist() {
+    const summary = panel.state().allowlist || null;
+    nodes.allowlist.hidden = !summary;
+    renderWhenChanged(nodes.allowlist, summary, () => summary ? allowlistBlock(summary) : []);
+  }
+
+  function allowlistBlock({ path, reason, lines_on: linesOn, changed }) {
+    const facts = [
+      linesOn === null ? '' : t('allowlistOn', { n: linesOn }),
+      changed ? t('allowlistChanged', { time: dateAndTime(changed) }) : ''
+    ].filter(Boolean);
+    return [
+      el('h2', '', t('allowlistTitle')),
+      el('p', 'note', t('allowlistWhat')),
+      el('p', '', el('code', '', path)),
+      facts.length ? el('p', 'note', facts.join(' · ')) : null,
+      reason ? el('p', 'warn', ...reasonText(reason)) : null,
+      button('', 'allowlist-open', openEditor, t(reason ? 'allowlistView' : 'allowlistEdit'))
+    ];
+  }
+
+  // With the year: such a list can stay as it is for a long time.
+  function dateAndTime(isoTime) {
+    return new Intl.DateTimeFormat(panel.language(), { dateStyle: 'medium', timeStyle: 'short' })
+      .format(new Date(isoTime));
+  }
+
+  function reasonText(reason) {
+    return withCode(lookUp(panel.table('allowlistReasons'), reason));
+  }
+
+  // `...` in a text of this script is code.
+  function withCode(text) {
+    return text.split('`').map((piece, index) => index % 2 ? el('code', '', piece) : piece);
+  }
+
+  // The dialog and its fields stay the same nodes for the whole life of the page, so no new state and no change of the
+  // language can take the text or the caret away.
+  function editorNodes() {
+    const title = el('h2');
+    const file = el('div');
+    const address = field('input', 'allowlist-address');
+    address.type = 'text';
+    address.autocomplete = 'off';
+    address.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) addAddress();
+    });
+    const group = field('select', 'allowlist-group');
+    const add = button('', 'allowlist-add', addAddress);
+    const adder = el('div', 'allowlist-adder', address, group, add);
+    const text = field('textarea', 'allowlist-text');
+    text.rows = 16;
+    text.wrap = 'off';
+    text.addEventListener('input', textChanged);
+    const check = button('primary', 'allowlist-check', sendCheck);
+    const save = button('primary', 'allowlist-save', sendSave);
+    const close = button('', 'allowlist-close', leaveEditor);
+    const question = el('div', 'allowlist-question');
+    const message = el('p');
+    message.setAttribute('role', 'status');
+    message.setAttribute('aria-live', 'polite');
+    const result = el('div', 'allowlist-result');
+    const dialog = el('dialog', 'allowlist-dialog', title, file, adder, text,
+      el('div', 'actions', check, save, close), question, message, result);
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      leaveEditor();
+    });
+    // A browser may close a dialog on a second Escape whatever `cancel` says.
+    dialog.addEventListener('close', () => {
+      if (!hasUnsavedText()) return;
+      dialog.showModal();
+      leaveEditor();
+    });
+    return { dialog, title, file, adder, address, group, add, text, check, save, close, question, message, result };
+  }
+
+  function field(tag, focusKey) {
+    const node = el(tag);
+    node.dataset.focusKey = focusKey;
+    node.spellcheck = false;
+    return node;
+  }
+
+  function openEditor() {
+    startEditor();
+    const { opening } = editor;
+    nodes.dialog.showModal();
+    panel.read('/api/allowlist', (code, answer) => {
+      if (opening !== editor.opening) return;
+      if (code) {
+        editor.message = { code };
+        return;
+      }
+      editor.file = answer;
+      nodes.text.value = answer.text === null ? '' : answer.text;
+      showEditor();
+      // A browser puts the caret at the end of a new text, and the focus scrolls to the caret.
+      nodes.text.setSelectionRange(0, 0);
+      nodes.text.focus({ preventScroll: true });
+      nodes.text.scrollTop = 0;
+      nodes.dialog.scrollTop = 0;
+    });
+    panel.redraw();
+  }
+
+  function closeEditor() {
+    startEditor();
+    nodes.dialog.close();
+    panel.redraw();
+    // The block can have a new button since the dialog was opened, and then the browser does not find the old one.
+    nodeByFocusKey(nodes.allowlist, 'allowlist-open')?.focus();
+  }
+
+  function startEditor() {
+    Object.assign(editor, {
+      opening: editor.opening + 1,
+      file: null,
+      checked: null,
+      saving: null,
+      unsure: null,
+      headings: [],
+      message: null,
+      isAsking: false
+    });
+    nodes.text.value = '';
+    nodes.address.value = '';
+    nodes.group.value = '';
+  }
+
+  // The file can get the text of a save without an answer at any moment, so a field that is back at the old text counts.
+  function hasUnsavedText() {
+    const { file, saving, unsure } = editor;
+    if (!file || file.reason) return false;
+    return [file.text, saving, unsure].some((text) => text !== null && text !== nodes.text.value);
+  }
+
+  function leaveEditor() {
+    if (!hasUnsavedText()) {
+      closeEditor();
+      return;
+    }
+    editor.isAsking = true;
+    panel.redraw();
+    nodeByFocusKey(nodes.question, 'allowlist-keep').focus();
+  }
+
+  function keepEditing() {
+    editor.isAsking = false;
+    panel.redraw();
+    nodes.text.focus();
+  }
+
+  function textChanged() {
+    editor.edits += 1;
+    Object.assign(editor, { checked: null, message: null, isAsking: false });
+    panel.redraw();
+  }
+
+  // Puts a line into the text and saves nothing. Whether it is an address, the panel says at the check.
+  function addAddress() {
+    const line = nodes.address.value.trim();
+    const isLost = nodes.group.value === LOST_PLACE;
+    if (!line || isLost) {
+      editor.message = { key: line ? 'placeMissing' : 'addressMissing', isBad: true };
+      panel.redraw();
+      return;
+    }
+    const lines = nodes.text.value.split('\n');
+    const index = endOfPlace(lines, chosenHeading());
+    lines.splice(index, 0, line);
+    nodes.text.value = lines.join('\n');
+    nodes.address.value = '';
+    textChanged();
+    editor.message = { key: 'addressAdded' };
+    panel.redraw();
+    nodes.address.focus();
+    scrollToLine(index + 1);
+  }
+
+  // The index after the last filled line under the heading, or of the whole text without one.
+  function endOfPlace(lines, heading) {
+    const start = heading ? heading.number : 0;
+    const next = heading && editor.headings.find(({ number }) => number > heading.number);
+    let end = next ? next.number - 1 : lines.length;
+    while (end > start && !lines[end - 1].trim()) end -= 1;
+    return end;
+  }
+
+  function chosenHeading() {
+    return editor.headings.find(({ number }) => String(number) === nodes.group.value) || null;
+  }
+
+  function headingsOf(text) {
+    return text.split('\n').flatMap((line, index) => {
+      const match = HEADING.exec(line);
+      return match ? [{ title: match[1], line, number: index + 1 }] : [];
+    });
+  }
+
+  // The chosen heading in a text that has changed: one with the same words. Of several equal ones it is the one in the
+  // same place among them, and none when their number has changed: a guess could open the host in another group.
+  function sameHeading(chosen, before, now) {
+    const [old, found] = [before, now].map((headings) => headings.filter(({ line }) => line === chosen.line));
+    return old.length === found.length ? found[old.indexOf(chosen)] : null;
+  }
+
+  function scrollToLine(number) {
+    const { text } = nodes;
+    const count = text.value.split('\n').length;
+    text.scrollTop = text.scrollHeight * (number - 1) / count - text.clientHeight / 2;
+    text.scrollLeft = 0;
+  }
+
+  function selectLine(number) {
+    const lines = nodes.text.value.split('\n');
+    const start = lines.slice(0, number - 1).reduce((length, line) => length + line.length + 1, 0);
+    nodes.text.setSelectionRange(start, start + lines[number - 1].length);
+    goTo(nodes.text, 'nearest');
+    scrollToLine(number);
+  }
+
+  // Returns whether the request is on its way. When it is not, the dialog keeps its state and says why.
+  function send(focusKey, path, body, onDone) {
+    const isSent = panel.write(focusKey, path, body, onDone);
+    if (!isSent) editor.message = { code: 'busy' };
+    return isSent;
+  }
+
+  function sendCheck() {
+    const { opening, edits, file } = editor;
+    const text = nodes.text.value;
+    const isSent = send('allowlist-check', '/api/allowlist/check', { text, digest: file.digest }, (code, answer) => {
+      if (opening !== editor.opening || edits !== editor.edits) return;
+      if (code) editor.message = { code };
+      else editor.checked = { text, answer };
+    });
+    if (isSent) Object.assign(editor, { checked: null, message: null, isAsking: false });
+    panel.redraw();
+  }
+
+  // Sends the text that was checked and not the field: what the owner read under the check is what is written.
+  function sendSave() {
+    if (!canSave()) return;
+    const { opening, file, checked: { text, answer: { problems } } } = editor;
+    const isSent = send('allowlist-save', '/api/allowlist/save', { text, digest: file.digest }, (code, answer) => {
+      if (opening !== editor.opening) return;
+      if (code === 'no-answer') {
+        readAfterSave(text);
+        return;
+      }
+      endSave(code ? null : { text, digest: answer.digest, problems },
+        code ? { code } : { key: 'savedCopy', values: { path: answer.copy } });
+    });
+    if (isSent) Object.assign(editor, { saving: text, message: null });
+    panel.redraw();
+  }
+
+  // The answer to a save got lost, and only the file can say whether the text is in it.
+  function readAfterSave(text) {
+    const { opening } = editor;
+    editor.message = { key: 'readingAgain' };
+    panel.read('/api/allowlist', (code, answer) => {
+      if (opening !== editor.opening) return;
+      if (!code && answer.text === text) {
+        endSave({ text, digest: answer.digest, problems: answer.problems }, { key: 'savedNoAnswer' });
+      } else {
+        editor.unsure = text;
+        endSave(null, { key: 'saveUnknown', isBad: true });
+      }
+    });
+  }
+
+  // `saved` is {text, digest, problems} of the file when it holds the sent text now. The field can have a newer text.
+  function endSave(saved, message) {
+    Object.assign(editor, { saving: null, checked: null, message });
+    if (!saved) return;
+    editor.unsure = null;
+    editor.file = { ...editor.file, ...saved };
+    if (!hasUnsavedText()) editor.isAsking = false;
+    if (!editor.isAsking) nodes.text.focus({ preventScroll: true });
+  }
+
+  function canSave() {
+    return Boolean(editor.checked && editor.checked.answer.can_save) && canSend();
+  }
+
+  function canSend() {
+    return panel.hasAccess() && editor.saving === null;
+  }
+
+  function showEditor() {
+    const { file, isAsking } = editor;
+    const isEditable = Boolean(file) && !file.reason;
+    showEditorTexts();
+    renderWhenChanged(nodes.file, file && [file.path, file.copies, file.reason], () => file ? fileParts(file) : []);
+    nodes.adder.hidden = !isEditable;
+    showPlaces(isEditable ? headingsOf(nodes.text.value) : []);
+    nodes.text.hidden = !file || file.text === null;
+    nodes.text.readOnly = !isEditable;
+    nodes.check.hidden = !isEditable;
+    nodes.save.hidden = !isEditable;
+    nodes.check.disabled = !canSend();
+    nodes.save.disabled = !canSave();
+    const question = isAsking ? t(questionKey()) : '';
+    renderWhenChanged(nodes.question, question, () => question ? questionParts(question) : []);
+    const { text, isBad } = editorMessage();
+    renderWhenChanged(nodes.message, text, () => withCode(text));
+    nodes.message.className = isBad ? 'bad' : '';
+    showResult();
+  }
+
+  function showEditorTexts() {
+    setText(nodes.title, t('allowlistTitle'));
+    nodes.dialog.setAttribute('aria-label', t('allowlistTitle'));
+    nodes.address.placeholder = t('addressHint');
+    nodes.address.setAttribute('aria-label', t('address'));
+    nodes.group.setAttribute('aria-label', t('addressGroup'));
+    nodes.text.setAttribute('aria-label', t('allowlistText'));
+    setText(nodes.add, t('add'));
+    setText(nodes.check, t('check'));
+    setText(nodes.save, t('save'));
+    setText(nodes.close, t('close'));
+  }
+
+  function fileParts({ path, copies, reason }) {
+    return [
+      el('p', '', el('code', '', path)),
+      el('p', 'note', t('allowlistCounts')),
+      reason ? el('p', 'callout warn', ...reasonText(reason)) : null,
+      REASONS_FOR_A_COPY.includes(reason) ? el('p', 'note', ...withCode(t('allowlistOwnFile'))) : null,
+      reason ? null : el('p', 'note', t('allowlistCopies'), ' ', el('code', '', copies))
+    ];
+  }
+
+  // The headings of the text as it is now. New options take the choice of the owner away, so it is set again. When its
+  // heading cannot be told any more, the owner has to choose again: the end of the file would be a silent change.
+  function showPlaces(headings) {
+    const chosen = chosenHeading();
+    const shown = headings.slice(0, MOST_SHOWN_ITEMS);
+    const same = chosen && sameHeading(chosen, editor.headings, headings);
+    const kept = shown.includes(same) ? same : null;
+    const isLost = nodes.group.value === LOST_PLACE || (chosen !== null && !kept);
+    renderWhenChanged(nodes.group, [shown, headings.length, isLost], () => [
+      isLost ? groupOption(t('placeLost'), LOST_PLACE) : null,
+      groupOption(t('endOfFile'), ''),
+      ...placeOptions(shown),
+      headings.length > shown.length ? groupOption(notShown(headings.length), 'more', true) : null
+    ]);
+    nodes.group.value = isLost ? LOST_PLACE : kept ? String(kept.number) : '';
+    editor.headings = headings;
+  }
+
+  // Headings with the same title are told apart by their line.
+  function placeOptions(headings) {
+    const isRepeated = (title) => headings.filter((heading) => heading.title === title).length > 1;
+    return headings.map(({ title, number }) =>
+      groupOption(isRepeated(title) ? t('placeWithLine', { title, n: number }) : title, String(number)));
+  }
+
+  function groupOption(title, value, isDisabled = false) {
+    const option = el('option', '', title);
+    option.value = value;
+    option.disabled = isDisabled;
+    return option;
+  }
+
+  function questionKey() {
+    if (editor.saving !== null) return 'unsavedSaving';
+    return editor.unsure !== null && editor.unsure !== nodes.text.value ? 'unsavedUnsure' : 'unsaved';
+  }
+
+  function questionParts(question) {
+    return [
+      el('p', 'warn', question),
+      button('', 'allowlist-keep', keepEditing, t('keepEditing')),
+      button('', 'allowlist-discard', closeEditor, t('discard'))
+    ];
+  }
+
+  function editorMessage() {
+    if (panel.hasAccess()) return ownMessage();
+    return { text: [t('noAccess'), editor.message ? ownMessage().text : ''].filter(Boolean).join(' '), isBad: true };
+  }
+
+  function ownMessage() {
+    const { message, checked, file } = editor;
+    if (message && message.code) return { text: errorText(message.code), isBad: true };
+    if (message) return { text: t(message.key, message.values), isBad: message.isBad };
+    if (!file) return { text: t('loading') };
+    if (editor.saving !== null) return { text: t('savingNow') };
+    if (!checked) return { text: '' };
+    if (checked.text === file.text) return { text: t('checkedSame') };
+    return checked.answer.can_save ? { text: t('checkedGood') } : { text: t('checkedBad'), isBad: true };
+  }
+
+  function errorText(code) {
+    const known = lookUp(panel.table('allowlistErrors'), code, null);
+    return known || lookUp(panel.table('errors'), code, t('failed', { code }));
+  }
+
+  // The changes stand before the warnings: a long list can have many of those. Without a check, and while the field has
+  // the text of the file, the warnings are those of the file.
+  function showResult() {
+    const { checked, file } = editor;
+    const isTextOfFile = file && (file.reason || nodes.text.value === file.text);
+    const { problems = [], changes = null, end_changed: endChanged, lines_on: linesOn } = checked
+      ? checked.answer
+      : isTextOfFile ? file : {};
+    const errors = shownItems(problems.filter(({ level }) => level === 'error'));
+    const warnings = shownItems(problems.filter(({ level }) => level !== 'error'));
+    const shownChanges = changes && shownItems(changes);
+    renderWhenChanged(nodes.result, [errors, warnings, shownChanges, endChanged, linesOn], () => [
+      ...problemParts('errorsTitle', 'errors', errors),
+      ...(shownChanges ? changeParts(shownChanges, endChanged, linesOn) : []),
+      ...problemParts('warningsTitle', 'warnings', warnings)
+    ]);
+  }
+
+  function shownItems(items) {
+    return { count: items.length, items: items.slice(0, MOST_SHOWN_ITEMS) };
+  }
+
+  function notShown(count) {
+    return count > MOST_SHOWN_ITEMS ? t('notShown', { n: count - MOST_SHOWN_ITEMS }) : '';
+  }
+
+  function itemList(className, { count, items }, itemNode) {
+    const more = notShown(count);
+    return el('ul', `plain-list ${className}`, ...items.map(itemNode), more ? el('li', 'note', more) : null);
+  }
+
+  function problemParts(title, kind, problems) {
+    if (!problems.count) return [];
+    return [
+      el('h3', '', t(title, { n: problems.count })),
+      itemList(`allowlist-${kind}`, problems, (problem, index) => problemItem(problem, `${kind}-${index}`))
+    ];
+  }
+
+  function problemItem({ line, level, code, text, value, other_line: other }, key) {
+    const rule = fill(lookUp(panel.table('allowlistRules'), code), { other });
+    const isError = level === 'error';
+    return el('li', '',
+      el('strong', isError ? 'bad' : 'warn', t(isError ? 'problemError' : 'problemWarning')),
+      line === null ? null : ' · ',
+      line === null ? null : lineButton(key, line, t('problemLine', { n: line })),
+      text ? el('code', '', text) : null,
+      el('div', '', ...withCode(rule)),
+      value ? el('div', '', t('filterReads'), ' ', el('code', '', value)) : null);
+  }
+
+  // What names a line of the text in the field leads to it. The text cannot be another one: an edit drops the result.
+  function lineButton(key, line, label) {
+    return button('link', `allowlist-line-${key}`, () => selectLine(line), label);
+  }
+
+  function changeParts(changes, endChanged, linesOn) {
+    return [
+      el('h3', '', t('changesTitle', { n: changes.count })),
+      changes.count ? itemList('allowlist-changes', changes, changeItem) : el('p', '', t('changesNone')),
+      endChanged ? el('p', '', t('endChanged')) : null,
+      el('p', 'note', t('linesOnAfter', { n: linesOn }))
+    ];
+  }
+
+  function changeItem({ sign, line, text }, index) {
+    return el('li', '',
+      sign === 'added'
+        ? el('span', 'ok', '+ ', lineButton(`change-${index}`, line, t('changedLine', { n: line })))
+        : el('span', 'bad', `− ${t('changedLine', { n: line })}`), ' ',
+      text ? el('code', '', text) : el('span', 'note', t('emptyLine')));
   }
 
   // The only part that another part of the page asks for is 'notices'.

@@ -53,6 +53,7 @@ python3 tests/test_devenv_sessions.py
 | `test_gh_addon.py` | The gh wrapper, the push and the hook |
 | `test_owner_ask.py`, `test_panel_*.py` | The owner panel |
 | `test_panel_host_run.py` | The recorder of host runs |
+| `test_panel_allowlist.py` | The allowlist on the panel: the rules, the check and the save |
 | `test_docs.py` | Links, headings, options and pointers in the docs |
 
 `tests/test_panel_page_behaviour.py` runs the scripts of the page in `node` on `PATH`, with no
@@ -163,9 +164,14 @@ it loads:
 - `panel` gives `t(key, values)` and `table(name)` (the texts of the unit first, then those of the
   page), `language()`, `ui` (the shared helpers of `ui.js`), `state()` (the last state object, read
   only), `redraw()` after a choice of the unit's own, `openTab(id, part)`, `control(name)` for a
-  control that the core owns, and `write(focusKey, path, body, onDone)`: one write at a time, and
-  `onDone` gets `''` or an error code. While another write runs, the call does nothing. `onDone` is
-  not called when the key of the page is no longer valid.
+  control that the core owns, `hasAccess()`, `read(path, onDone)`, and
+  `write(focusKey, path, body, onDone)`: one write at a time. `onDone` gets `''` or an error code,
+  and the answer of the server. While another write runs, `write` sends nothing and returns
+  `false`: say so to the owner, for example with the text `busy` of the table `errors`.
+- When the key of the page is no longer valid, `onDone` gets `forbidden`, `hasAccess()` is false and
+  the page hides itself, but not while a `<dialog>` of a unit is open. The dialog has to say what to
+  do, and call `redraw()` after it closes.
+- While a `<dialog>` of a unit is open, the keys of the page do nothing.
 - A unit keeps its choices to itself and touches no node outside `root`. It shows text as text,
   never as HTML.
 - The page shows the line for a `problem` itself. When the script throws, its tab says so, and the

@@ -17,10 +17,20 @@ const MOST_POLL_MS = 2000;
 // How often the waiting timers run before a page counts as quiet: a timer can start another one.
 const QUIET_ROUNDS = 3;
 const TOKEN = 'token-of-this-run';
+const NEXT_TOKEN = 'token-of-the-next-run';
 // What server.py asks of a request.
-const API_METHODS = { '/api/state': 'GET', '/api/answer': 'POST', '/api/later': 'POST', '/api/switch': 'POST' };
+const API_METHODS = {
+  '/api/state': 'GET',
+  '/api/answer': 'POST',
+  '/api/later': 'POST',
+  '/api/switch': 'POST',
+  '/api/allowlist': 'GET',
+  '/api/allowlist/check': 'POST',
+  '/api/allowlist/save': 'POST'
+};
 const TOKEN_HEADER = 'x-devenv-panel-token';
 const MOST_BODY_BYTES = 16 * 1024;
+const MOST_ALLOWLIST_BODY_BYTES = 512 * 1024;
 const REFUSAL_STATUS = { 'bad-request': 400, forbidden: 403, 'not-found': 404, 'method-not-allowed': 405 };
 
 // A unit of the tests, registered as the real ones are. A case sets what its three functions do, mostly to throw.
@@ -63,7 +73,7 @@ function textOf(node) {
   if (!node.isShown()) return '';
   const read = (at) => {
     if (!(at instanceof Element)) return at.textContent;
-    return at.hidden ? '' : at.childNodes.map(read).join('');
+    return !at.isVisible() ? '' : at.childNodes.map(read).join('');
   };
   return read(node);
 }
@@ -78,7 +88,7 @@ function isJsonObject(text) {
 }
 
 // The code with which server.py refuses a request of fetch(), or null.
-function refusalOf(address, method, { headers = {}, body, mode }) {
+function refusalOf(address, method, { headers = {}, body, mode }, token) {
   // The browser joins two spellings of one header name into one value.
   const sent = new Map();
   for (const [name, value] of Object.entries(headers)) {
@@ -87,13 +97,14 @@ function refusalOf(address, method, { headers = {}, body, mode }) {
   }
   const allowed = API_METHODS[address];
   if (!['GET', 'POST'].includes(method) || (allowed && allowed !== method)) return 'method-not-allowed';
-  if (sent.get(TOKEN_HEADER) !== TOKEN) return 'forbidden';
+  if (sent.get(TOKEN_HEADER) !== token) return 'forbidden';
   if (method === 'POST') {
     // The page has "Referrer-Policy: no-referrer", so in every other mode the browser sends "Origin: null".
     if (![undefined, 'cors'].includes(mode)) return 'forbidden';
     const type = (sent.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (type !== 'application/json') return 'bad-request';
-    if (!isJsonObject(body) || Buffer.byteLength(body) > MOST_BODY_BYTES) return 'bad-request';
+    const mostBytes = address.startsWith('/api/allowlist/') ? MOST_ALLOWLIST_BODY_BYTES : MOST_BODY_BYTES;
+    if (!isJsonObject(body) || Buffer.byteLength(body) > mostBytes) return 'bad-request';
   }
   return allowed ? null : 'not-found';
 }
@@ -104,9 +115,15 @@ class Page {
     this.state = exampleState(); // what the server answers; a case changes it before the next read
     this.reads = 0;
     this.writes = []; // [path, body]
+    this.token = TOKEN; // what the server takes
     this.refusal = null; // the error code of the next write
+    this.isAnswerLost = false; // whether the next write is done and its answer gets lost
+    this.answers = new Map(); // path -> the object that it answers, for a path other than /api/state
+    this.gate = null; // a promise that every answer but the state waits for
+    this.refusalGate = null; // the same for a request that the server refuses
     this.consoleErrors = [];
     this.timers = new Map();
+    this.windowListeners = new Map();
     this.probe = { count() {}, render() {}, open() {}, panel: null };
     this.document = new Document(markup);
     this.window = this.makeWindow();
@@ -126,7 +143,9 @@ class Page {
       sessionStorage: memoryStorage(),
       navigator: {},
       matchMedia: () => ({ matches: false }),
-      addEventListener() {},
+      addEventListener: (type, listener) => {
+        this.windowListeners.set(type, [...(this.windowListeners.get(type) || []), listener]);
+      },
       focus() {},
       setTimeout: (action, delay) => {
         this.timers.set(++lastTimer, { action, delay });
@@ -158,16 +177,59 @@ class Page {
       json: async () => this.parseJson(JSON.stringify(value))
     });
     const method = (options.method || 'GET').toUpperCase();
-    const refused = refusalOf(address, method, options);
-    if (refused) return reply(REFUSAL_STATUS[refused], { error: refused });
-    if (method === 'GET') {
+    const refused = refusalOf(address, method, options, this.token);
+    if (refused) {
+      if (address !== '/api/state') await this.refusalGate;
+      return reply(REFUSAL_STATUS[refused], { error: refused });
+    }
+    if (address === '/api/state') {
       this.reads += 1;
       return reply(200, this.state);
     }
-    this.writes.push([address, JSON.parse(options.body)]);
+    if (method === 'POST') this.writes.push([address, JSON.parse(options.body)]);
     const code = this.refusal;
     this.refusal = null;
-    return code ? reply(409, { error: code }) : reply(200, { ok: true });
+    const isLost = method === 'POST' && this.isAnswerLost;
+    if (isLost) this.isAnswerLost = false;
+    await this.gate;
+    if (isLost) throw new TypeError('the connection was closed');
+    const answer = { ok: true, ...this.answers.get(address) };
+    return code ? reply(409, { error: code }) : reply(200, answer);
+  }
+
+  // Makes the next refusals wait, all but that of the state.
+  holdRefusals() {
+    let release;
+    this.refusalGate = new Promise((resolve) => { release = resolve; });
+    return async () => {
+      release();
+      this.refusalGate = null;
+      await settle();
+    };
+  }
+
+  // The panel is started again on the same port: it takes another token.
+  restartPanel() {
+    this.token = NEXT_TOKEN;
+  }
+
+  // The owner opens the new address in the tab of the page: the same path, so the page is not loaded again.
+  async openNewAddress() {
+    this.window.location.hash = `#t=${this.token}`;
+    for (const listener of this.windowListeners.get('hashchange') || []) listener();
+    await settle();
+  }
+
+  // Makes the next answers wait, all but the state. The function that it returns lets them go.
+  holdAnswers() {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    this.gate = gate;
+    return async () => {
+      release();
+      if (this.gate === gate) this.gate = null;
+      await settle();
+    };
   }
 
   // Runs the scripts of the page in the order of the page, then the probe unit if the case wants it.
@@ -248,6 +310,26 @@ class Page {
 
   async press(key) {
     this.document.dispatch(this.document.activeElement, 'keydown', { key });
+    await settle();
+  }
+
+  // The owner types into a field: the whole new text at once.
+  async type(field, text) {
+    assert(field.isShown() && !field.readOnly, 'the field takes no text');
+    field.focus();
+    field.value = text;
+    this.document.dispatch(field, 'input');
+    await settle();
+  }
+
+  // What a browser does with Escape when a dialog is open. With `isForced` it closes it whatever the page says, as
+  // Chrome does for a second Escape without another action of the owner.
+  async escape(isForced = false) {
+    const dialog = this.document.querySelector('dialog[open]');
+    assert(dialog, 'no dialog is open');
+    let isPrevented = false;
+    this.document.dispatch(dialog, 'cancel', { preventDefault() { isPrevented = true; } });
+    if (isForced || !isPrevented) dialog.close();
     await settle();
   }
 

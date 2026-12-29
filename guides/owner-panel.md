@@ -248,6 +248,71 @@ The switch **Questions on the panel** is on by default. Tools know it by the id 
 off, `owner-ask` refuses new cards, and agents have to ask in the terminal. You can still answer
 the cards that are open.
 
+### Edit the allowlist
+
+The block **Allowed hosts** above the table shows the file with the hosts that a session may reach:
+its path, the number of lines that are switched on, and its last change. It is the file that a
+session start takes: `DEVENV_ALLOWLIST_FILE`, else `allowlist.txt` in the clone. The panel takes the
+path when it starts, so start it again after a change of the setting.
+
+The file of the clone can only be viewed, because a change would get in the way of the next update.
+To edit, make a list of your own once. Run this in the clone:
+
+```bash
+mkdir -p ~/.config/devenv && cp allowlist.txt ~/.config/devenv/allowlist.txt
+echo 'DEVENV_ALLOWLIST_FILE="$HOME/.config/devenv/allowlist.txt"' >> .env.local
+```
+
+Then start the panel again. New sessions of all projects take the new file too. It gets no changes
+of the default list any more, so compare the two after an update of devenv.
+
+1. Press **Edit**. The window shows the whole file as one text.
+2. Change the text. **Add to the text** puts one address at the end of a group or of the file. A
+   group starts at a line such as `# --- Shop ---`.
+3. Press **Check**. The window shows errors, warnings and the lines that would change, at most 500
+   of each. A press on the line number of an error, a warning or an added line selects that line in
+   the text.
+4. Press **Save**. It is open only after a check without errors, and any edit closes it again.
+
+A change counts for new sessions that use this file, in every project. Running sessions keep the
+list they started with.
+
+- An error stops the save. A line that was wrong before only gives a warning, so an old mistake does
+  not stop you. The warning shows what the filter reads in that line. One old line is an error all
+  the same: one that would make the file view-only, such as a byte order mark moved to its start.
+- The check looks at the form of a line. It does not ask DNS whether the name exists.
+- If the file holds another text than the one you opened, nothing is saved. Copy your text and open
+  it again. Only the text counts: a change that was taken back is not seen.
+- If the panel does not respond to a save, the page reads the file again. When your text is in it,
+  the page says that it is saved. Else nobody knows yet: copy your text, close the window and open
+  it again. It then shows the file as it is.
+- If you start the panel again while the window is open, the window stays with your text. Open the
+  new address in the same browser tab to go on. That works only with the same port: before you open
+  an address with another port or in another tab, copy the text.
+- Two panels that save the same file take turns. The second one waits for at most 2 seconds, and
+  saves only when the file still holds the text that it opened. If not, it says why. An editor does
+  not take part in that: a save of your editor in the very last moment before the panel puts its file
+  in place is lost.
+- Before each save the old text goes to `owner/allowlist-copies/` in the state folder of the
+  project directory. The newest 10 copies stay. An old one that cannot be deleted stays too, without
+  a message, and the next save tries again. The name of a copy starts with its time in UTC, and
+  a new name is always later than the last one. To go back, copy one over the list.
+- A save makes a new file with the same owner, group and mode. Access control lists (ACLs) and
+  extended attributes are not kept.
+
+The window is for viewing only, and says why, in these cases:
+
+| Case | What to do |
+| --- | --- |
+| The file of the clone | Make a list of your own, as above |
+| The path is a symbolic link, or the file has a second hard link | Name the file itself, or make a copy |
+| The path leads through the project directory of this panel | Move the file: a session could change it there |
+| The file is not yours, or you may not write it or its folder | Change the rights, or make a copy |
+| The text has Windows line ends, a byte order mark, a NUL or bytes that are not UTF-8 | Convert the file. A text field would change these bytes |
+
+A file over 128 KiB is not shown. A path that is missing or is no regular file is named in the
+block, and the panel starts all the same.
+
 ## The Help tab
 
 The tab explains the page: how to answer, the marks in the list, the keys, the Activity tab, the
@@ -389,6 +454,7 @@ for the shell itself. The value takes no command substitution (`$(...)` or backq
     settings/capabilities.json   what this panel takes: card keys, reports
     owner/later.json             the cards you put off
     owner/session-start          your permission for the start program
+    owner/allowlist-copies/      the allowlist as it was before each of the last saves
     sessions/<session folder>/   one for each start of a session
       session                    name, agent, role and more
       alive.lock
@@ -411,6 +477,8 @@ When the launcher cannot set this up, it prints why, and the session starts with
 - Of the folders of the panel, a session can write only its own `requests`. Answers and settings are
   read-only for it. This holds when the project directory and the state folder do not lie in one
   another.
+- A session gets the allowlist read-only, and only the page of the panel can ask for a change of it.
+  The panel writes to no list whose path leads through its own project directory.
 - An answer names the SHA-256 of the card file. If the card changes, the answer is void.
 - A session can write the files that the panel reads. So the panel follows no link in them, waits
   for no FIFO, and limits every read and listing. A refused card, answer, report or description
@@ -431,7 +499,10 @@ When the launcher cannot set this up, it prints why, and the session starts with
 
 - An answer is a choice inside the task, not a permission. The agent is told so, and nothing
   enforces it.
-- Another process of your user on the host can read and change the state folder.
+- Another process of your user on the host can read and change the state folder and the allowlist.
+- The panel knows only its own project directory. Keep the allowlist out of the directories of all
+  your projects, or a session there can change it.
+- Whoever has the address with the token can change the allowlist. There is no second question.
 - You run a host script with your own rights. The session wrote it and can still change it after
   the card, because the SHA-256 covers the card only. Read it before you run it. The script could
   also change the record of its run.

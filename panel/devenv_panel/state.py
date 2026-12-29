@@ -1,4 +1,5 @@
-"""What the owner panel knows and writes: the sessions, their ask cards, the answers, the settings.
+"""What the owner panel knows and writes: the sessions, their ask cards, the answers, the settings. The allowlist, the
+one file outside its own folder, has a module of its own.
 
 `Panel` works on the panel's own folder of one workspace, <state>/<slug>. In it a session can write only below
 `sessions/<start>/requests`: everything there is read through `safe_read` and checked by `cards`, and nothing is
@@ -113,9 +114,12 @@ class Panel:
     One call at a time, but for `with_units`: the units keep order among themselves.
     """
 
-    def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, recorder=None, now=utc_now):
-        """`recorder`: the words that start devenv-host-run. Without them the host command is the plain template."""
+    def __init__(self, folder, workspace, *, units=UNITS, lang="en", host_run=None, recorder=None, allowlist=None,
+                 now=utc_now):
+        """`recorder`: the words that start devenv-host-run. Without them the host command is the plain template.
+        `allowlist`: an `Allowlist`, which the server also asks for the text. Without it the page shows none."""
         self.lang = lang
+        self.allowlist = allowlist
         self._folder = folder
         self._workspace = workspace
         self._host_run = host_run
@@ -163,6 +167,7 @@ class Panel:
             "switches": switches,
             "described": described,
             "host_run_configured": self._host_run is not None,
+            "allowlist": self.allowlist and self.allowlist.summary(),
             "sessions": [start.session_entry() for start in shown],
             "cards": entries,
             "recent": recent,
