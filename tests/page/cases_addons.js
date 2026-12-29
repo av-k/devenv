@@ -61,7 +61,193 @@ function inboxSwitch(page) {
   return row(page, INBOX_ROW).querySelector('[role="switch"]');
 }
 
+function session(name, changes = {}) {
+  return {
+    start: startOf(name),
+    name: `devenv-shop-1a2b3c4d-${name}`,
+    agent: name.split('-')[0],
+    role: '',
+    started: '2026-12-24T12:00:00Z',
+    connected: true,
+    open_cards: 0,
+    gh_auto: null,
+    ...changes
+  };
+}
+
+function ghBox(page) {
+  return page.tab('addons').querySelector('.gh');
+}
+
+// The line of the only session in the box whose name starts with `who`.
+function ghLine(page, who) {
+  const found = ghBox(page).querySelectorAll('li').filter((item) => textOf(item.querySelector('strong')) === who);
+  assert.strictEqual(found.length, 1, `not one line of "${who}": ${textOf(ghBox(page))}`);
+  return found[0];
+}
+
+function ghSwitch(page, who) {
+  return ghLine(page, who).querySelector('[role="switch"]');
+}
+
+// Shows the box for these sessions alone.
+async function onGhBox(page, sessions, notices = []) {
+  Object.assign(page.state, { sessions, cards: [], recent: [], notices });
+  await onAddons(page);
+}
+
 module.exports = (it) => {
+  it('should show the switch for gh at each session that has it, else why there is none', async (page) => {
+    const image = 'Start a new session. If the switch is missing there too, build the image again with the add-on.';
+    const shown = [
+      ['claude-1', { gh_auto: false }, 'Claude · claude-1', 'false', ''],
+      ['claude-2', { gh_auto: true, role: 'docs' }, 'Claude · claude-2 · docs', 'true', ''],
+      ['shell-1', { gh_auto: false }, 'shell · shell-1', 'false', ''],
+      ['claude-3', {}, 'Claude · claude-3', null, image],
+      ['shell-2', {}, 'shell · shell-2', null, image],
+      ['codex-1', {}, 'Codex · codex-1', null, 'Only for Claude.'],
+      ['agy-1', {}, 'agy · agy-1', null, 'Only for Claude.'],
+      ['claude-4', { connected: false, gh_auto: true }, 'Claude · claude-4', 'true', 'the permission is still there']
+    ];
+    const hidden = [session('claude-5', { connected: false, gh_auto: false }),
+      session('codex-2', { connected: false })];
+    await onGhBox(page, [...shown.map(([name, changes]) => session(name, changes)), ...hidden]);
+    assert.strictEqual(ghBox(page).querySelectorAll('li').length, shown.length);
+    for (const [, , who, isOn, note] of shown) {
+      assert.strictEqual(ghSwitch(page, who)?.getAttribute('aria-checked') ?? null, isOn, who);
+      const notes = ghLine(page, who).querySelectorAll('p').map(textOf);
+      assert.deepStrictEqual(notes.map((text) => text.includes(note)), note ? [true] : [], who);
+    }
+    const [head, what] = ghBox(page).childNodes.map(textOf);
+    assert.strictEqual(head, 'GitHub without questions');
+    assert(what.includes('go out without your look, and so do merges'), what);
+  });
+
+  it('should stand between the allowlist and the table', async (page) => {
+    await onAddons(page);
+    const root = page.tab('addons').childNodes.at(-1);
+    assert.deepStrictEqual(root.childNodes.slice(0, 3).map((node) => node.className),
+      ['box allowlist', 'box gh', 'addons']);
+  });
+
+  it('should turn the switch for gh of one session on and off, also as Activity shows it', async (page) => {
+    const owner = session('claude-1', { gh_auto: false });
+    await onGhBox(page, [owner, session('claude-2', { gh_auto: false })]);
+    for (const on of [true, false]) {
+      ghSwitch(page, 'Claude · claude-1').focus();
+      owner.gh_auto = on;
+      await page.click(ghSwitch(page, 'Claude · claude-1'));
+      assert.deepStrictEqual(page.writes.pop(), ['/api/gh-auto', { start: owner.start, on }]);
+      const control = ghSwitch(page, 'Claude · claude-1');
+      assert.strictEqual(control.getAttribute('aria-checked'), String(on));
+      assert(page.document.activeElement === control, 'the focus is not on the switch');
+      await page.openTab('activity');
+      const states = page.tab('activity').querySelectorAll('[role="switch"]');
+      assert.deepStrictEqual(states.map((node) => node.getAttribute('aria-checked')), [String(on), 'false']);
+      await page.openTab('addons');
+    }
+  });
+
+  it('should not build the box again for a state that changes nothing in it', async (page) => {
+    const owner = session('claude-1', { gh_auto: false });
+    await onGhBox(page, [owner]);
+    const before = ghSwitch(page, 'Claude · claude-1');
+    page.state.now = '2026-12-24T12:31:00Z';
+    owner.open_cards = 3;
+    await page.poll();
+    assert(ghSwitch(page, 'Claude · claude-1') === before, 'the box was built again');
+  });
+
+  it('should tell two equal sessions apart by the end of their start', async (page) => {
+    const twin = session('claude-1', { start: startOf('claude-1').replace(/0{8}$/, 'abcd0001') });
+    await onGhBox(page, [session('claude-1'), twin]);
+    assert(ghLine(page, 'Claude · claude-1 · 00000000') && ghLine(page, 'Claude · claude-1 · abcd0001'));
+  });
+
+  for (const [what, sessions, notice, line] of [
+    ['no session', [], null, 'No session with a panel is connected.'],
+    ['only a lost session', [session('claude-1', { connected: false })], null, 'No session with a panel is connected.'],
+    ['a session that could not be read', [], ['session', startOf('claude-1'), 'session', 'invalid'],
+      'The panel could not read every session.'],
+    ['an answer that was cut', [], ['workspace', '', '.', 'cut'], 'The panel could not read every session.'],
+    ['too many sessions', [session('codex-1')], ['session', '', 'sessions', 'too-many'],
+      'The panel reached its session limit. Some sessions may be missing.'],
+    ['no session left in a cut answer', [], ['session', '', 'sessions', 'cut'],
+      'The panel reached its session limit. Some sessions may be missing.']
+  ]) {
+    it(`should say in the box for gh what is true with ${what}`, async (page) => {
+      const [source, start, file, problem] = notice || [];
+      await onGhBox(page, sessions, notice ? [{ source, start, file, problem, errors: [] }] : []);
+      const [, , ...lines] = ghBox(page).childNodes.filter((node) => node.tagName !== 'UL').map(textOf);
+      assert.deepStrictEqual(lines, [line]);
+    });
+  }
+
+  it('should say at the session why a press was not done, also when it is lost by then', async (page) => {
+    // With a card, for the state keeps no lost session without one.
+    const owner = session('claude-1', { gh_auto: false, open_cards: 1 });
+    await onGhBox(page, [owner, session('claude-2', { gh_auto: false })]);
+    page.refusal = 'session-not-connected';
+    owner.connected = false;
+    await page.click(ghSwitch(page, 'Claude · claude-1'));
+    assert.deepStrictEqual(ghLine(page, 'Claude · claude-1').querySelectorAll('p').map(textOf),
+      ['! The connection to this session is lost, so the switch stays off.']);
+    assert.strictEqual(ghBox(page).querySelectorAll('.bad').length, 1);
+  });
+
+  it('should take the permission of a lost session back, and then its line away', async (page) => {
+    const lost = session('claude-1', { connected: false, gh_auto: true });
+    await onGhBox(page, [lost, session('claude-2', { gh_auto: false })]);
+    const control = ghSwitch(page, 'Claude · claude-1');
+    assert.strictEqual(control.getAttribute('aria-label'), 'GitHub without questions · Claude · claude-1');
+    lost.gh_auto = false;
+    await page.click(control);
+    assert.deepStrictEqual(page.writes, [['/api/gh-auto', { start: lost.start, on: false }]]);
+    assert.deepStrictEqual(ghBox(page).querySelectorAll('strong').map(textOf), ['Claude · claude-2']);
+  });
+
+  it('should say of a press without an answer that its result is not known until a new state', async (page) => {
+    await onGhBox(page, [session('claude-1', { gh_auto: false })]);
+    Object.assign(page, { isAnswerLost: true, isOffline: true });
+    await page.click(ghSwitch(page, 'Claude · claude-1'));
+    const said = () => textOf(ghLine(page, 'Claude · claude-1')).includes('it is not known whether this was done');
+    assert(said(), textOf(ghBox(page)));
+    page.isOffline = false;
+    await page.poll();
+    assert(!said(), textOf(ghBox(page)));
+  });
+
+  it('should keep the result of a press on its own tab', async (page) => {
+    await onGhBox(page, [session('claude-1', { gh_auto: false })]);
+    const shows = (id) => textOf(page.tab(id)).includes('does not know this switch');
+    const press = (id) => page.click(page.tab(id).querySelector('.gh').querySelector('[role="switch"]'));
+    for (const [pressed, other] of [['addons', 'activity'], ['activity', 'addons']]) {
+      await page.openTab(pressed);
+      page.refusal = 'no-gh-switch';
+      await press(pressed);
+      assert(shows(pressed), textOf(page.tab(pressed)));
+      await page.openTab(other);
+      assert(!shows(other), textOf(page.tab(other)));
+      // The next press that works takes the line away.
+      await page.openTab(pressed);
+      await press(pressed);
+      assert(!shows(pressed), textOf(page.tab(pressed)));
+    }
+  });
+
+  it('should show the result of the last press only: of a tool or of the switch for gh', async (page) => {
+    page.state.sessions = [session('claude-1', { gh_auto: false })];
+    await onAddons(page);
+    const status = () => textOf(page.tab('addons').querySelector('.status'));
+    await page.click(inboxSwitch(page));
+    assert.strictEqual(status(), '✓ Saved.');
+    page.refusal = 'no-gh-switch';
+    await page.click(ghSwitch(page, 'Claude · claude-1'));
+    assert.deepStrictEqual([status(), ghBox(page).querySelectorAll('.bad').length], ['', 1]);
+    await page.click(inboxSwitch(page));
+    assert.deepStrictEqual([status(), ghBox(page).querySelectorAll('.bad').length], ['✓ Saved.', 0]);
+  });
+
   for (const [from, on] of [['off', false], ['on', true]]) {
     it(`should send the other value of the inbox switch that is ${from}`, async (page) => {
       page.state.switches.inbox = on;

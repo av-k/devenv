@@ -397,10 +397,10 @@ address. Each project directory has its own panel; a second one needs another po
 | Questions | The cards of the sessions. A card that blocks a session comes first |
 | Activity | For each session its open cards, which of them you answered, and its last closed cards |
 | Conveyor | A board of your tasks, read from files in `docs/` |
-| Add-ons | The switch for questions, the tools of your project, and notices about refused files |
+| Add-ons | The switches for questions and for GitHub, the tools of your project, and notices about refused files |
 | Help | How the page works, and its keys |
 
-The Add-ons tab does not show the add-ons of `--with`. It shows workspace tools, from the
+The table of the Add-ons tab does not list the add-ons of `--with`. It lists workspace tools, from the
 description files in `.agents/addons/`. A switch there is a wish that the tool reads, and a report
 is only what a session says. The [workspace tools guide](guides/workspace-tools.md) shows how to
 describe a tool.

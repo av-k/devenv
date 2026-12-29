@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a demo state folder for a manual look at the owner panel: python3 tests/panel_demo_state.py EMPTY_FOLDER
 
-It makes a small workspace and the state folder of four fake sessions, holds the locks of three of them, prints the
+It makes a small workspace and the state folder of seven fake sessions, holds the locks of five of them, prints the
 command that starts the panel on it, and waits until it is stopped. The panel tests build their folders with the
 same class, and small stand-ins for the files of the page.
 """
@@ -354,8 +354,15 @@ def build(root):
     checked = codex.submit(**CHECK_CARD)
     run_on_host(panel, codex, checked)
     codex.close_card(checked)
-    # A session without a card: the Activity tab cannot tell what it does.
+    # Sessions without a card: the Activity tab cannot tell what they do. The first has an image without the switch for
+    # `gh`, the switch of the next one is on, and the lost one still has the permission.
     state.start_session("claude", number=2, role="write the docs")
+    allowed = state.start_session("claude", number=3, has_gh_switch=True)
+    state.start_session("shell", has_gh_switch=True)
+    lost = state.start_session("claude", number=4, has_gh_switch=True)
+    for session in (allowed, lost):
+        panel.set_gh_auto({"start": session.start, "on": True})
+    lost.disconnect()
     return state
 
 
@@ -373,7 +380,7 @@ def main(arguments):
         print(f"not an empty folder: {root}", file=sys.stderr)
         return 2
     state = build(root)
-    print("Three sessions are connected until this script is stopped. Start the panel with:")
+    print("Five sessions are connected until this script is stopped. Start the panel with:")
     print(shlex.join(panel_command(state)), flush=True)
     try:
         threading.Event().wait()

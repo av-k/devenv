@@ -29,30 +29,17 @@
       notTakenYet: 'Answer sent, card still open',
       lastClosed: 'Last closed cards',
       more: 'and {n} more',
-      since: 'since {time}',
       openRead: 'open cards read: {n}',
       cardsMissing: 'Cards left out of this answer of the panel: {n}.',
       filesOfSession: 'Notices shown about files of this session: {n}.',
-      sessionsCut: 'The panel reached its session limit. Some sessions may be missing.',
-      sessionsUnread: 'The panel could not read every session.',
       stateCut: 'The answer of the panel was too large: cards or closed cards are left out.',
       openQuestions: 'Open Questions',
 
-      ghSwitch: 'GitHub without questions',
-      ghWhat: 'For all Claude conversations in this container. Pushes of task branches, pull requests and comments then go out without your look, and so do merges where you have allowed them. “Off” takes back only this permission of the panel: a marker that a host script wrote goes on until its end.',
       ghLost: 'The permission is still there: the container can live on without its terminal. Turn it off here, or press “Remove”.',
 
       lostWhat: '“Remove” takes the cards of a session off the panel. The card files move to an archive on the host: nothing is deleted. An agent that still waits for an answer gets none.',
       clear: 'Remove',
-      clearAll: 'Remove all',
-      writeErrors: {
-        'session-not-connected': '! The connection to this session is lost, so the switch stays off.',
-        'no-gh-switch': '! The image of this session does not know this switch, so nothing was changed.',
-        'session-connected': '! This session is connected, or the panel cannot tell. Its cards stay.',
-        'no-such-session': '! This session is no longer there.',
-        'not-cleared': '! The cards of this session could not be moved. The terminal of the panel says why.',
-        'no-answer': '! The panel did not respond, so it is not known whether this was done. Once the panel answers again, this tab shows how it is.'
-      }
+      clearAll: 'Remove all'
     },
     ru: {
       tab: 'Активность',
@@ -80,30 +67,17 @@
       notTakenYet: 'Ответ отправлен, карточка ещё открыта',
       lastClosed: 'Последние закрытые карточки',
       more: 'и ещё {n}',
-      since: 'с {time}',
       openRead: 'прочитано открытых карточек: {n}',
       cardsMissing: 'Карточек, не вошедших в этот ответ пульта: {n}.',
       filesOfSession: 'Показано замечаний о файлах этой сессии: {n}.',
-      sessionsCut: 'Пульт достиг предела числа сессий. Часть сессий может отсутствовать.',
-      sessionsUnread: 'Пульт смог прочитать не все сессии.',
       stateCut: 'Ответ пульта оказался слишком большим: часть открытых или закрытых карточек не показана.',
       openQuestions: 'Открыть вопросы',
 
-      ghSwitch: 'GitHub без вопросов',
-      ghWhat: 'Для всех диалогов Claude в этом контейнере. Ветки задач, пул-реквесты и комментарии будут уходить на GitHub без вашего просмотра. Слияния тоже пройдут без вопроса, если вы их где-то разрешили. Выключение отменяет только это разрешение: то, что записал скрипт на хосте, действует до своего срока.',
       ghLost: 'Разрешение ещё действует: контейнер может работать и без своего терминала. Отключите разрешение здесь или нажмите «Убрать».',
 
       lostWhat: '«Убрать» снимает карточки сессии с пульта. Файлы карточек переносятся в архив на хосте: ничего не удаляется. Агент, который ещё ждёт ответа, его не получит.',
       clear: 'Убрать',
-      clearAll: 'Убрать все',
-      writeErrors: {
-        'session-not-connected': '! Связь с этой сессией потеряна, поэтому переключатель остаётся выключенным.',
-        'no-gh-switch': '! Образ этой сессии не поддерживает этот переключатель, поэтому ничего не изменилось.',
-        'session-connected': '! Эта сессия на связи, или пульт не может этого проверить. Её карточки остались.',
-        'no-such-session': '! Этой сессии уже нет.',
-        'not-cleared': '! Карточки этой сессии не удалось перенести. Причина — в терминале пульта.',
-        'no-answer': '! Пульт не откликнулся, поэтому неизвестно, выполнено ли это. Когда он снова ответит, вкладка покажет, как есть на самом деле.'
-      }
+      clearAll: 'Убрать все'
     }
   };
 
@@ -111,14 +85,13 @@
   const MOST_CLOSED_LINES = 3; // of one session with open cards
   const HOST_RUN = 'host-run';
   const CLEAR_ALL = 'clear-all';
-  const NO_ANSWER = 'no-answer';
   const {
-    agentName, button, clockTime, duration, el, lookUp, renderWhenChanged, shortName, switchButton
+    button, clockTime, duration, el, hasGhSwitch, lookUp, renderWhenChanged, resultNode, saysStateCut, sessionHead,
+    sessionListLines, sessionWrites, switchButton
   } = devenvPanel.ui;
+  const writes = sessionWrites();
 
   let panel = null; // set by every render
-  const writeResults = new Map(); // key of a button -> the error code of its last write
-  let stateAtResult = null; // what the page showed when the last of them came
 
   function t(key, values) {
     return panel.t(key, values);
@@ -149,26 +122,17 @@
       open: connected.filter((session) => session.open_cards > 0).map((session) => openTexts(state, session)),
       quiet: connected.filter((session) => !session.open_cards).map((session) => quietTexts(state, session)),
       lost: lost.map((session) => lostTexts(state, session)),
-      clearAllResult: resultText(CLEAR_ALL)
+      clearAllResult: writes.resultText(panel, CLEAR_ALL)
     };
   }
 
   function headLines({ now, sessions, notices }) {
-    const isSessionsCut = notices.some(saysSessionsCut);
-    const isStateCut = notices.some(saysStateCut);
     return [
       { tone: 'note', text: t('limits') },
       { tone: 'note', text: t('asOf', { time: clockTime(now) }) },
-      isSessionsCut ? { tone: 'warn', text: t('sessionsCut') } : null,
-      // With sessions cut, "no session is connected" could be false.
-      !isSessionsCut && !sessions.length ? emptyLine(isStateCut || notices.some(saysSessionUnread)) : null,
-      isStateCut ? { tone: 'warn', text: t('stateCut') } : null
+      ...sessionListLines(notices, !sessions.length),
+      notices.some(saysStateCut) ? { tone: 'warn', text: t('stateCut') } : null
     ].filter(Boolean);
-  }
-
-  // For a state without a session. When one may have gone unread, "no session is connected" could be false.
-  function emptyLine(isUnsure) {
-    return isUnsure ? { tone: 'warn', text: t('sessionsUnread') } : { tone: 'note', text: t('noSessions') };
   }
 
   function openTexts(state, session) {
@@ -211,24 +175,22 @@
   }
 
   function sessionTexts({ sessions }, session) {
-    const { start, agent, name, role, started, open_cards: openCards } = session;
-    // Two starts can have one name, role and minute: the end of the start then tells them apart.
-    const isTwin = sessions.some((other) => other !== session && headKey(other) === headKey(session));
-    const suffix = isTwin ? start.split('.').pop() : '';
-    const since = started ? t('since', { time: clockTime(started) }) : '';
+    const { start, open_cards: openCards } = session;
+    const { who, since } = sessionHead(sessions, session);
     return {
       start,
-      who: [agentName(agent), shortName(name), role, suffix].filter(Boolean).join(' · '),
+      who,
       since: [since, t('openRead', { n: openCards })].filter(Boolean).join(' · '),
       gh: ghTexts(session),
       // Also of a session that was lost a moment ago, or is connected again.
-      results: [ghKey(start), clearKey(start)].map(resultText).filter(Boolean)
+      results: [ghKey(start), clearKey(start)].map((key) => writes.resultText(panel, key)).filter(Boolean)
     };
   }
 
-  // Null for a session without the switch. A lost one shows it only to take the permission back.
-  function ghTexts({ connected, gh_auto: isOn }) {
-    if (connected ? typeof isOn !== 'boolean' : !isOn) return null;
+  // Null for a session without the switch.
+  function ghTexts(session) {
+    const { connected, gh_auto: isOn } = session;
+    if (!hasGhSwitch(session)) return null;
     return { isOn, isLost: !connected, what: t(connected ? 'ghWhat' : 'ghLost') };
   }
 
@@ -238,18 +200,6 @@
 
   function clearKey(start) {
     return `clear:${start}`;
-  }
-
-  function resultText(key) {
-    const code = writeResults.get(key);
-    // A later state shows what became of a write without an answer.
-    if (!code || (code === NO_ANSWER && panel.state() !== stateAtResult)) return '';
-    return lookUp(panel.table('writeErrors'), code, lookUp(panel.table('errors'), code, t('failed', { code })));
-  }
-
-  // What a head says of a session, without its count. The page shows the start to the minute.
-  function headKey({ agent, name, role, started }) {
-    return JSON.stringify([agent, shortName(name), role, started.slice(0, 16)]);
   }
 
   // Null for a list without a line.
@@ -358,45 +308,17 @@
     return recent.filter((note) => note.start === start);
   }
 
-  function saysSessionsCut({ start, file, problem }) {
-    return start === '' && file === 'sessions' && (problem === 'too-many' || problem === 'cut');
-  }
-
-  // A `session` file that the panel refused, or the mark of notices that are left out: one of those could be such.
-  function saysSessionUnread({ source, start, file }) {
-    return source === 'session' && (start ? file === 'session' : file === 'notices');
-  }
-
-  // The answer of the panel had no room for cards or closed cards. It marks that with a notice of the source
-  // `session`, or with the file `.`. Sessions are cut only after those, and their mark can be the one that is left. A
-  // unit over its own size limit also says `cut`, with its folder as the file: no card is left out then.
-  function saysStateCut({ source, start, file, problem }) {
-    return start === '' && problem === 'cut' && (source === 'session' || file === '.');
-  }
-
   /* What the owner changes */
 
   function sendGhSwitch(start, on) {
-    send(ghKey(start), '/api/gh-auto', { start, on });
+    writes.send(panel, ghKey(start), '/api/gh-auto', { start, on });
   }
 
   // Only the sessions that the owner sees: one that is lost a moment later is not taken along.
   function sendClear(key, starts) {
-    send(key, '/api/clear', { starts }, ({ not_cleared: notCleared }) => {
-      for (const { start, error } of notCleared) writeResults.set(clearKey(start), error);
+    writes.send(panel, key, '/api/clear', { starts }, ({ not_cleared: notCleared }) => {
+      for (const { start, error } of notCleared) writes.set(clearKey(start), error);
     });
-  }
-
-  // While another write runs, a press sends nothing, and its place says so until the next press that is sent.
-  function send(key, path, body, onDone = () => {}) {
-    const isSent = panel.write(key, path, body, (code, answer) => {
-      stateAtResult = panel.state();
-      if (code === '') onDone(answer);
-      else if (code !== 'forbidden') writeResults.set(key, code);
-    });
-    if (isSent) writeResults.clear();
-    else writeResults.set(key, 'busy');
-    panel.redraw();
   }
 
   /* The nodes */
@@ -414,12 +336,6 @@
       result ? resultNode(result) : null,
       ...sessions.map(blockNode)
     ] : [], t('lostWhat'));
-  }
-
-  function resultNode(text) {
-    const line = el('p', 'bad', text);
-    line.setAttribute('role', 'status');
-    return line;
   }
 
   function ghNode(start, { isOn, isLost, what }) {

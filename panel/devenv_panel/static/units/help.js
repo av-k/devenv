@@ -42,7 +42,7 @@
           parts: [
             'The card is “{markSent}” until the session takes the answer and closes the card. Then it moves to the recent cards.',
             'Some sessions do not wake by themselves. Such a session takes the answer when its agent next runs `owner-ask check`, usually at your next message to it. Its card says so.',
-            'An answer is a choice inside the task that the session already has. It is not a permission to commit, push, merge, deploy or install: the session must ask for those in its terminal. The agent is told so with every answer, but nothing enforces it. Only the switch “GitHub without questions” on the tab Activity is a permission.'
+            'An answer is a choice inside the task that the session already has. It is not a permission to commit, push, merge, deploy or install: the session must ask for those in its terminal. The agent is told so with every answer, but nothing enforces it. Only the switch “GitHub without questions” on the tabs Activity and Add-ons is a permission.'
           ]
         },
         {
@@ -138,6 +138,7 @@
               '`panel-addon report ID STATE [SUMMARY]`: reports to the panel.'
             ],
             'The block “Allowed hosts” shows the list of hosts that the sessions may reach. “Edit” opens the whole file as one text. “Save” works only after a check without errors. New sessions get the new list; running ones keep the old one. A session cannot change the list.',
+            'The block “GitHub without questions” has the same switch as the tab Activity, for all connected sessions in one place. A session without the switch says why. A lost session stands there while its permission is there. What the switch lets out stands under “Activity” in this help.',
             'A notice tells you about a file that the panel refused, or about a limit that was reached. It names the file and the reason. It never shows a value from the file.'
           ]
         },
@@ -210,7 +211,7 @@
           parts: [
             'На карточке стоит «{markSent}», пока сессия не заберёт ответ и не закроет карточку. Потом карточка уходит в недавние.',
             'Некоторые сессии не просыпаются сами. Такая сессия заберёт ответ, когда её агент в следующий раз выполнит `owner-ask check`, обычно при вашем следующем сообщении в ней. На карточке об этом сказано.',
-            'Ответ — это выбор внутри задачи, которая у сессии уже есть. Это не разрешение на коммит, push, слияние, деплой или установку: о них сессия должна спросить в своём терминале. Агенту говорят об этом с каждым ответом, но технически это ничем не закреплено. Разрешение даёт только переключатель «GitHub без вопросов» на вкладке «Активность».'
+            'Ответ — это выбор внутри задачи, которая у сессии уже есть. Это не разрешение на коммит, push, слияние, деплой или установку: о них сессия должна спросить в своём терминале. Агенту говорят об этом с каждым ответом, но технически это ничем не закреплено. Разрешение даёт только переключатель «GitHub без вопросов» на вкладках «Активность» и «Надстройки».'
           ]
         },
         {
@@ -306,6 +307,7 @@
               '`panel-addon report ID STATE [SUMMARY]`: сообщает на пульт.'
             ],
             'Блок «Разрешённые адреса» показывает список адресов, к которым сессиям можно обращаться. «Изменить» открывает весь файл одним текстом. «Сохранить» работает только после проверки без ошибок. Новые сессии получат новый список, запущенные останутся со старым. Сессия изменить список не может.',
+            'Блок «GitHub без вопросов» — тот же переключатель, что и на вкладке «Активность», для всех подключённых сессий в одном месте. Если у сессии его нет, там сказано почему. Сессия, связь с которой потеряна, стоит там, пока действует её разрешение. Что уходит без вопроса, описано в этой справке в разделе «Активность».',
             'Замечание говорит о файле, который пульт не принял, или о достигнутом пределе. В нём есть имя файла и причина. Значений из файла в нём не бывает.'
           ]
         },

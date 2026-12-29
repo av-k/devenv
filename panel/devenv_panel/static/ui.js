@@ -7,6 +7,7 @@ const devenvPanel = {};
 
 devenvPanel.ui = (() => {
   const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'agy' };
+  const NO_ANSWER = 'no-answer';
   const renderedSignatures = new WeakMap();
 
   /* Texts and words */
@@ -51,6 +52,85 @@ devenvPanel.ui = (() => {
 
   function agentName(agent) {
     return lookUp(AGENT_NAMES, agent);
+  }
+
+  /* Sessions, as more than one tab shows them */
+
+  // Two starts can have one name, role and minute: the end of the start then tells them apart.
+  function sessionHead(sessions, session) {
+    const { start, agent, name, role, started } = session;
+    const isTwin = sessions.some((other) => other !== session && headKey(other) === headKey(session));
+    return {
+      who: [agentName(agent), shortName(name), role, isTwin ? start.split('.').pop() : ''].filter(Boolean).join(' · '),
+      since: started ? t('since', { time: clockTime(started) }) : ''
+    };
+  }
+
+  // What a head says of a session. The page shows the start to the minute.
+  function headKey({ agent, name, role, started }) {
+    return JSON.stringify([agent, shortName(name), role, started.slice(0, 16)]);
+  }
+
+  // What to say beside a list of sessions: that some may be missing, or that there is none.
+  function sessionListLines(notices, isEmpty) {
+    // With sessions cut, "no session is connected" could be false.
+    if (notices.some(saysSessionsCut)) return [{ tone: 'warn', text: t('sessionsCut') }];
+    if (!isEmpty) return [];
+    return [notices.some((notice) => saysStateCut(notice) || saysSessionUnread(notice))
+      ? { tone: 'warn', text: t('sessionsUnread') }
+      : { tone: 'note', text: t('noSessions') }];
+  }
+
+  function saysSessionsCut({ start, file, problem }) {
+    return start === '' && file === 'sessions' && (problem === 'too-many' || problem === 'cut');
+  }
+
+  // A `session` file that the panel refused, or the mark of notices that are left out: one of those could be such.
+  function saysSessionUnread({ source, start, file }) {
+    return source === 'session' && (start ? file === 'session' : file === 'notices');
+  }
+
+  // The answer of the panel had no room for cards or closed cards. It marks that with a notice of the source
+  // `session`, or with the file `.`. Sessions are cut only after those, and their mark can be the one that is left. A
+  // unit over its own size limit also says `cut`, with its folder as the file: no card is left out then.
+  function saysStateCut({ source, start, file, problem }) {
+    return start === '' && problem === 'cut' && (source === 'session' || file === '.');
+  }
+
+  // Whether the switch for `gh` stands at a session. A lost one has it only while the permission is there, to take it
+  // back.
+  function hasGhSwitch({ connected, gh_auto: isOn }) {
+    return connected ? typeof isOn === 'boolean' : Boolean(isOn);
+  }
+
+  // The results of the writes about sessions, by the key of the pressed button, where the page says them. Each tab has
+  // its own, so none shows the result of a press on another one.
+  function sessionWrites() {
+    const results = new Map(); // key -> the error code of its last write
+    let stateAtResult = null; // what the page showed when the last of them came
+
+    // While another write runs, a press sends nothing, and its place says so until the next press that is sent.
+    // Returns whether it was sent.
+    function send(panel, key, path, body, onDone = () => {}) {
+      const isSent = panel.write(key, path, body, (code, answer) => {
+        stateAtResult = panel.state();
+        if (code === '') onDone(answer);
+        else if (code !== 'forbidden') results.set(key, code);
+      });
+      if (isSent) results.clear();
+      else results.set(key, 'busy');
+      panel.redraw();
+      return isSent;
+    }
+
+    function resultText(panel, key) {
+      const code = results.get(key);
+      // A later state shows what became of a write without an answer.
+      if (!code || (code === NO_ANSWER && panel.state() !== stateAtResult)) return '';
+      return lookUp(panel.table('sessionErrors'), code, lookUp(panel.table('errors'), code, t('failed', { code })));
+    }
+
+    return { send, resultText, set: (key, code) => results.set(key, code), clear: () => results.clear() };
   }
 
   /* DOM helpers */
@@ -135,6 +215,13 @@ devenvPanel.ui = (() => {
     return control;
   }
 
+  // The line under a control that says why its write was not done.
+  function resultNode(text) {
+    const line = el('p', 'bad', text);
+    line.setAttribute('role', 'status');
+    return line;
+  }
+
   // The line that says how a write went.
   function showStatus(node, text, isBad) {
     setText(node, text);
@@ -150,9 +237,15 @@ devenvPanel.ui = (() => {
     el,
     fill,
     goTo,
+    hasGhSwitch,
     lookUp,
     nodeByFocusKey,
     renderWhenChanged,
+    resultNode,
+    saysStateCut,
+    sessionHead,
+    sessionListLines,
+    sessionWrites,
     setText,
     shortName,
     showStatus,

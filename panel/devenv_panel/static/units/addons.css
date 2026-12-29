@@ -23,7 +23,10 @@
 [data-unit="addons"] .choice-group button:disabled { color: var(--ink-dim); }
 [data-unit="addons"] .notice { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; padding: 8px 12px; margin-bottom: 6px; }
 [data-unit="addons"] .notice ul { margin: 4px 0 0; padding-left: 20px; }
-[data-unit="addons"] .allowlist { margin-bottom: 14px; }
+[data-unit="addons"] .allowlist, [data-unit="addons"] .gh { margin-bottom: 14px; }
+[data-unit="addons"] .gh li { padding: 8px 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
+[data-unit="addons"] .gh li p { margin: 4px 0 0; }
+[data-unit="addons"] .gh-session { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 [data-unit="addons"] .allowlist-dialog { width: min(960px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 16px 18px; color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: 10px; }
 [data-unit="addons"] .allowlist-dialog::backdrop { background: rgb(0 0 0 / 50%); }
 [data-unit="addons"] .allowlist-dialog h3 { margin: 14px 0 6px; font-size: 14px; }

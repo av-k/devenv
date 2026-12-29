@@ -160,6 +160,11 @@ for all Claude conversations in that container. Pushes of task branches, pull re
 then go out before you see them, and so do merges where you have allowed them. See
 [Autonomous mode](gh-add-on.md#autonomous-mode) for what runs and how it ends.
 
+The same switch stands on the **Add-ons** tab, in a block with a line for each connected session. A
+session without the switch says there why it has none: it is not for Claude, or its image has no gh
+add-on or was built before the switch. A lost session stands there while its permission is on. A
+press on one tab shows on the other.
+
 This switch is a permission. An answer on a card is none, and the two have nothing to do with each
 other: an answer never turns the switch on.
 
@@ -270,12 +275,15 @@ The board has limits:
 
 The tab shows the *workspace tools*: description files in `.agents/addons/` of your project. Each
 can have a switch and a report from each session. The tab also shows *notices* about files that the
-panel could not use. The name **Add-ons** of the tab does not mean the image add-ons of `--with`.
+panel could not use. Its table does not list the image add-ons of `--with`.
 See [Workspace tools](workspace-tools.md) to describe your own tool.
 
 The switch **Questions on the panel** is on by default. Tools know it by the id `inbox`. When it is
 off, `owner-ask` refuses new cards, and agents have to ask in the terminal. You can still answer
 the cards that are open.
+
+Each switch in the block **GitHub without questions** above the table is a permission for one session
+and no switch of a tool. See [GitHub without questions](#github-without-questions).
 
 ### Edit the allowlist
 

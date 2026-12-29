@@ -89,12 +89,18 @@ const PANEL_STRINGS = {
 
     sessions: 'Sessions',
     noSessions: 'No session with a panel is connected.',
+    sessionsCut: 'The panel reached its session limit. Some sessions may be missing.',
+    sessionsUnread: 'The panel could not read every session.',
     connected: '● connected',
+    since: 'since {time}',
     sessionSince: 'since {time} · open cards: {n}',
     keysOptions: 'Keys: ↑ ↓ another card, 1–{n} choose, Enter sends, ? opens the help.',
     keysText: 'Keys: ↑ ↓ another card, Enter sends, ? opens the help.',
     keysNote: 'Keys: ↑ ↓ another card, ? opens the help.',
     recent: 'Recent cards ({n})',
+
+    ghSwitch: 'GitHub without questions',
+    ghWhat: 'For all Claude conversations in the container of the session. Pushes of task branches, pull requests and comments then go out without your look, and so do merges where you have allowed them. “Off” takes back only this permission of the panel: a marker that a host script wrote goes on until its end.',
 
     notify: 'Notify me about new questions',
     notifyWhat: 'The browser shows a notification for each new question while this page is open but not in view.',
@@ -117,6 +123,14 @@ const PANEL_STRINGS = {
       'description-changed': '! The description changed while you were looking. Read it again and choose once more.',
       'no-answer': '! The panel did not respond. Look at the card before you send again.',
       busy: '! Another request of this page was still running, so this one was not sent. Press the button again.'
+    },
+    sessionErrors: {
+      'session-not-connected': '! The connection to this session is lost, so the switch stays off.',
+      'no-gh-switch': '! The image of this session does not know this switch, so nothing was changed.',
+      'session-connected': '! This session is connected, or the panel cannot tell. Its cards stay.',
+      'no-such-session': '! This session is no longer there.',
+      'not-cleared': '! The cards of this session could not be moved. The terminal of the panel says why.',
+      'no-answer': '! The panel did not respond, so it is not known whether this was done. Once the panel answers again, this tab shows how it is.'
     },
     closing: {
       taken: 'taken by the session',
@@ -210,12 +224,18 @@ const PANEL_STRINGS = {
 
     sessions: 'Сессии',
     noSessions: 'Нет ни одной подключённой сессии с пультом.',
+    sessionsCut: 'Пульт достиг предела числа сессий. Часть сессий может отсутствовать.',
+    sessionsUnread: 'Пульт смог прочитать не все сессии.',
     connected: '● на связи',
+    since: 'с {time}',
     sessionSince: 'с {time} · открытых карточек: {n}',
     keysOptions: 'Клавиши: ↑ ↓ — другая карточка, 1–{n} — выбрать, Enter — отправить, ? — справка.',
     keysText: 'Клавиши: ↑ ↓ — другая карточка, Enter — отправить, ? — справка.',
     keysNote: 'Клавиши: ↑ ↓ — другая карточка, ? — справка.',
     recent: 'Недавние карточки ({n})',
+
+    ghSwitch: 'GitHub без вопросов',
+    ghWhat: 'Для всех диалогов Claude в контейнере сессии. Ветки задач, пул-реквесты и комментарии будут уходить на GitHub без вашего просмотра. Слияния тоже пройдут без вопроса, если вы их где-то разрешили. Выключение отменяет только это разрешение: то, что записал скрипт на хосте, действует до своего срока.',
 
     notify: 'Уведомлять о новых вопросах',
     notifyWhat: 'Браузер показывает уведомление о каждом новом вопросе, пока эта страница открыта, но не видна.',
@@ -238,6 +258,14 @@ const PANEL_STRINGS = {
       'description-changed': '! Описание изменилось, пока вы смотрели. Прочитайте его снова и выберите ещё раз.',
       'no-answer': '! Пульт не откликнулся. Проверьте карточку, прежде чем отправлять снова.',
       busy: '! Другой запрос этой страницы ещё выполнялся, поэтому этот не отправлен. Нажмите кнопку ещё раз.'
+    },
+    sessionErrors: {
+      'session-not-connected': '! Связь с этой сессией потеряна, поэтому переключатель остаётся выключенным.',
+      'no-gh-switch': '! Образ этой сессии не поддерживает этот переключатель, поэтому ничего не изменилось.',
+      'session-connected': '! Эта сессия на связи, или пульт не может этого проверить. Её карточки остались.',
+      'no-such-session': '! Этой сессии уже нет.',
+      'not-cleared': '! Карточки этой сессии не удалось перенести. Причина — в терминале пульта.',
+      'no-answer': '! Пульт не откликнулся, поэтому неизвестно, выполнено ли это. Когда он снова ответит, вкладка покажет, как есть на самом деле.'
     },
     closing: {
       taken: 'забрана сессией',

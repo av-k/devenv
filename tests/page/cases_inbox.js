@@ -129,7 +129,7 @@ module.exports = (it) => {
     await page.start();
     const release = page.holdAnswers();
     await page.openTab('addons');
-    await page.click(page.tab('addons').querySelector('.switch'));
+    await page.click(page.tab('addons').querySelector('table').querySelector('.switch'));
     await page.openTab('inbox');
     await page.click(option(page, 2));
     await page.click(sendButton(page));

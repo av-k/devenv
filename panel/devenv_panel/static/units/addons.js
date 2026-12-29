@@ -33,6 +33,10 @@
       noNotices: 'No notices.',
       startFolder: 'Start folder:',
 
+      ghLost: 'The connection is lost, but the permission is still there: the container can live on without its terminal. Turn it off here.',
+      ghOnlyClaude: 'Only for Claude.',
+      ghNoSwitch: 'The image of this session has no GitHub add-on, or it was built before this switch. Start a new session. If the switch is missing there too, build the image again with the add-on.',
+
       allowlistTitle: 'Allowed hosts',
       allowlistWhat: 'The network filter lets the sessions reach the hosts on this list. It counts for every project whose sessions use this file.',
       allowlistOn: 'Lines switched on: {n}',
@@ -194,6 +198,10 @@
       noNotices: 'Замечаний нет.',
       startFolder: 'Папка запуска:',
 
+      ghLost: 'Связь потеряна, но разрешение ещё действует: контейнер может работать и без своего терминала. Отключите разрешение здесь.',
+      ghOnlyClaude: 'Только для Claude.',
+      ghNoSwitch: 'В образе этой сессии нет надстройки GitHub, или он собран до появления переключателя. Откройте новую сессию. Если переключателя нет и там, соберите образ заново с этой надстройкой.',
+
       allowlistTitle: 'Разрешённые адреса',
       allowlistWhat: 'Сетевой фильтр пускает сессии к адресам из этого списка. Он действует для всех проектов, чьи сессии берут этот файл.',
       allowlistOn: 'Включено строк: {n}',
@@ -337,6 +345,8 @@
   };
   const LAST_ORDER = 9999;
   const MOST_NAMED_SESSIONS = 10;
+  // The agents in whose sessions Claude Code can run, as the panel has them.
+  const AGENTS_WITH_CLAUDE = ['claude', 'shell'];
   // The reasons that a copy in another place helps against.
   const REASONS_FOR_A_COPY = ['file-of-the-clone', 'inside-project'];
   // Of each list in the dialog. A file of 128 KiB can have 131 072 lines, and no browser takes that many nodes at once.
@@ -345,9 +355,10 @@
   const HEADING = /^#(?=.*[^-\s])[ \t]*-{3}[ \t]*(\S(?:.*\S)?)[ \t]*-{3}[ \t]*$/;
   const LOST_PLACE = 'lost';
   const {
-    agentName, button, clockTime, el, fill, goTo, lookUp, nodeByFocusKey, renderWhenChanged, setText, shortName,
-    showStatus, switchButton
+    agentName, button, clockTime, el, fill, goTo, hasGhSwitch, lookUp, nodeByFocusKey, renderWhenChanged, resultNode,
+    sessionHead, sessionListLines, sessionWrites, setText, shortName, showStatus, switchButton
   } = devenvPanel.ui;
+  const ghWrites = sessionWrites();
 
   let panel = null; // set by every render
   let nodes = null; // the nodes that stay, made by the first render
@@ -379,6 +390,7 @@
     if (!nodes) nodes = addNodes(root);
     showStaticTexts();
     showAllowlist();
+    showGhBox();
     showEditor();
     const known = (entry && entry.data) || addonsFromSwitches();
     const addons = known.map(withCurrentSwitch).map(withConnections)
@@ -429,9 +441,10 @@
     noticesTitle.tabIndex = -1;
     const notices = el('ul', 'plain-list');
     const allowlist = el('div', 'box allowlist');
+    const gh = el('div', 'box gh');
     const dialog = editorNodes();
-    root.append(allowlist, table, status, explanation, noticesTitle, notices, dialog.dialog);
-    return { head, rows, status, explanation, noticesTitle, notices, allowlist, ...dialog };
+    root.append(allowlist, gh, table, status, explanation, noticesTitle, notices, dialog.dialog);
+    return { head, rows, status, explanation, noticesTitle, notices, allowlist, gh, ...dialog };
   }
 
   function showStaticTexts() {
@@ -557,6 +570,7 @@
       if (click === switchClicks) writeResult = code === 'forbidden' ? null : code;
     });
     writeResult = isSent ? null : 'busy';
+    if (isSent) ghWrites.clear();
     panel.redraw();
   }
 
@@ -617,6 +631,69 @@
   function noticeSource({ source, start }) {
     const word = lookUp(panel.table('sources'), source);
     return start ? `${word} · ${sessionOfStart(start)}` : word;
+  }
+
+  /* The switch for `gh` of each session, which the Activity tab has too. It is no switch of a tool. */
+
+  function showGhBox() {
+    const { sessions, notices } = panel.state();
+    // A session that was lost at the press stays as long as its result says why nothing was done, and the state has it:
+    // one without a card is gone at the next read.
+    const texts = sessions.map((session) => ghTexts(sessions, session))
+      .filter(({ isConnected, isOn, result }) => isConnected || isOn || result);
+    const lines = sessionListLines(notices, !texts.length);
+    renderWhenChanged(nodes.gh, [lines, texts], () => [
+      el('h2', '', t('ghSwitch')),
+      el('p', 'note', t('ghWhat')),
+      ...lines.map(({ tone, text }) => el('p', tone, text)),
+      texts.length ? el('ul', 'plain-list', ...texts.map(ghLine)) : null
+    ]);
+  }
+
+  function ghTexts(sessions, session) {
+    const { start, connected: isConnected, gh_auto: isOn } = session;
+    return {
+      start,
+      isConnected,
+      ...sessionHead(sessions, session),
+      isOn: hasGhSwitch(session) ? isOn : null,
+      note: ghNote(session),
+      result: ghWrites.resultText(panel, ghKey(start))
+    };
+  }
+
+  // Why a connected session has no switch, or why a lost one still has it.
+  function ghNote(session) {
+    const hasSwitch = hasGhSwitch(session);
+    if (!session.connected) return hasSwitch ? t('ghLost') : '';
+    if (hasSwitch) return '';
+    return t(AGENTS_WITH_CLAUDE.includes(session.agent) ? 'ghNoSwitch' : 'ghOnlyClaude');
+  }
+
+  function ghLine({ start, who, since, isOn, note, result }) {
+    return el('li', '',
+      el('div', 'gh-session',
+        isOn === null ? null : ghControl(start, who, isOn),
+        el('strong', '', who),
+        el('span', 'note', since)),
+      note ? el('p', 'note', note) : null,
+      result ? resultNode(result) : null);
+  }
+
+  function ghControl(start, who, isOn) {
+    const control = switchButton(ghKey(start), isOn, () => sendGhSwitch(start, !isOn), t(isOn ? 'on' : 'off'));
+    control.setAttribute('aria-label', `${t('ghSwitch')} · ${who}`);
+    return control;
+  }
+
+  function ghKey(start) {
+    return `gh:${start}`;
+  }
+
+  function sendGhSwitch(start, on) {
+    if (!ghWrites.send(panel, ghKey(start), '/api/gh-auto', { start, on })) return;
+    writeResult = null; // it is about an earlier press
+    panel.redraw();
   }
 
   /* The allowlist: a block that only the panel fills, never a description of the workspace, and its dialog */

@@ -334,8 +334,8 @@ module.exports = (it) => {
     const switches = tab(page).querySelectorAll('.gh');
     assert.deepStrictEqual(switches.map((node) => node.querySelector('button').getAttribute('aria-checked')),
       ['true', 'false', 'true']);
-    for (const words of ['all Claude conversations in this container', 'branches', 'pull requests', 'comments',
-      'merges where you have allowed them', 'a marker that a host script wrote goes on']) {
+    for (const words of ['all Claude conversations in the container of the session', 'branches', 'pull requests',
+      'comments', 'merges where you have allowed them', 'a marker that a host script wrote goes on']) {
       assert(textOf(switches[0]).includes(words), `not "${words}" in: ${textOf(switches[0])}`);
     }
     assert(textOf(switches[2]).includes('The permission is still there'), textOf(switches[2]));

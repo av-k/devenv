@@ -222,7 +222,8 @@ class PageTextsTest(unittest.TestCase):
                 self.assertEqual(asked_texts(script) - set(strings["en"]) - set(self.english), set())
 
     def test_should_use_every_text(self):
-        used = quoted_words(self.script) | self.page_texts
+        # More than one unit can show a text of the core.
+        used = quoted_words(self.script + "".join(script for _, script in self.units.values())) | self.page_texts
         self.assertEqual(set(self.english) - used - {"languageName"}, set())
         for unit, (strings, script) in self.units.items():
             self.assertEqual(set(strings["en"]) - quoted_words(script) - {"tab"}, set(), unit)
@@ -258,6 +259,10 @@ class PageTextsTest(unittest.TestCase):
         kinds = re.search(r"const ANSWERABLE_KINDS = \[(.*)\];", self.script).group(1)
         self.assertEqual(json.loads(f"[{kinds}]".replace("'", '"')), list(cards.ANSWERABLE_KINDS))
 
+    def test_should_know_the_agents_in_whose_sessions_claude_can_run(self):
+        agents = re.search(r"const AGENTS_WITH_CLAUDE = \[(.*)\];", self.units["addons"][1]).group(1)
+        self.assertEqual(set(re.findall(r"'(\w+)'", agents)), state.AGENTS_WITH_CLAUDE)
+
     def test_should_say_the_state_of_a_report_with_a_sign_of_its_own_and_a_word(self):
         for language, texts in self.units["addons"][0].items():
             states = texts["reportStates"]
@@ -287,12 +292,12 @@ class PageTextsTest(unittest.TestCase):
                 self.assertIn(f" {allowlist.MAX_FILE_BYTES // 1024} ", text, language)
             self.assertIn(str(allowlist.KEPT_COPIES), texts["allowlistCopies"], language)
 
-    def test_should_have_a_text_for_every_refusal_of_a_write_of_the_activity_tab(self):
+    def test_should_have_a_text_for_every_refusal_of_a_write_about_a_session(self):
         writes = (state.Panel.set_gh_auto, state.Panel.clear, state._give_gh_permission, state._clear_start)
         codes = {code for write in writes for code in re.findall(r'"([a-z]+(?:-[a-z]+)+)"', inspect.getsource(write))}
         self.assertLessEqual({"bad-request", "no-such-session", "not-cleared"}, codes)
-        for language, texts in self.units["activity"][0].items():
-            known = {*texts["writeErrors"], *self.english["errors"]}
+        for language, texts in self.strings.items():
+            known = {*texts["sessionErrors"], *texts["errors"]}
             self.assertEqual({*codes, "no-answer", "busy"} - known, set(), language)
 
     def test_should_link_only_to_parts_that_are_there(self):

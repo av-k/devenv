@@ -680,7 +680,7 @@ module.exports = (it) => {
     await checkText(page, NEW_TEXT);
     const release = page.holdAnswers();
     // The nodes behind the dialog take a click here, as before it was opened.
-    await page.click(page.tab('addons').querySelector('.switch'));
+    await page.click(page.tab('addons').querySelector('table').querySelector('.switch'));
     const writes = page.writes.length;
     for (const label of ['Check', 'Save']) {
       await page.click(button(page, label));
@@ -707,16 +707,38 @@ module.exports = (it) => {
     assert.strictEqual(button(page, 'Check').disabled, false);
   });
 
-  it('should say at a switch that another request was still running', async (page) => {
+  for (const [place, path] of [['table', '/api/switch'], ['.gh', '/api/gh-auto']]) {
+    it(`should say at a switch in "${place}" that another request was still running`, async (page) => {
+      await openDialog(page);
+      const release = page.holdAnswers();
+      await page.click(button(page, 'Check'));
+      await page.click(button(page, 'Close'));
+      await page.click(page.tab('addons').querySelector(place).querySelector('.switch'));
+      const places = () => ['.status', '.gh'].filter((selector) =>
+        textOf(page.tab('addons').querySelector(selector)).includes('Another request of this page was still running'));
+      const expected = [place === '.gh' ? '.gh' : '.status'];
+      assert.deepStrictEqual(places(), expected);
+      await release();
+      assert.strictEqual(sent(page, path).length, 0);
+      assert.deepStrictEqual(places(), expected);
+    });
+  }
+
+  it('should keep the result of a tool when a press on the switch for gh was not sent', async (page) => {
     await openDialog(page);
+    await page.click(button(page, 'Close'));
+    const tab = page.tab('addons');
+    page.refusal = 'state-unreadable';
+    await page.click(tab.querySelector('table').querySelector('.switch'));
+    const said = textOf(tab.querySelector('.status'));
+    assert.notStrictEqual(said, '');
+    await page.click(page.button(block(page), 'Edit'));
     const release = page.holdAnswers();
     await page.click(button(page, 'Check'));
     await page.click(button(page, 'Close'));
-    await page.click(page.tab('addons').querySelector('.switch'));
-    assert(textOf(page.tab('addons')).includes('Another request of this page was still running'));
-    assert.strictEqual(sent(page, '/api/switch').length, 0);
+    await page.click(tab.querySelector('.gh').querySelector('.switch'));
+    assert.strictEqual(textOf(tab.querySelector('.status')), said);
     await release();
-    assert(textOf(page.tab('addons')).includes('Another request of this page was still running'));
   });
 
   it('should not say "saved" in the place of a switch that was not sent', async (page) => {

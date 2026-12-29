@@ -274,9 +274,9 @@ a question in two ways. One of them is enough, and each is taken back on its own
 
 ### The switch on the owner panel
 
-On the **Activity** tab of the [owner panel](owner-panel.md), press **GitHub without questions** at
-the session. One more press turns it off, and the next call is asked again. Every new session starts
-with "off".
+The [owner panel](owner-panel.md) has the switch **GitHub without questions** for each session, on
+the **Activity** tab and on the **Add-ons** tab. Press it at the session. One more press turns it
+off, and the next call is asked again. Every new session starts with "off".
 
 The switch is there for a connected session that you started with `devenv --with gh claude`, or with
 `devenv --with gh` and no agent, where you start Claude Code yourself. The image must know it. After
@@ -288,7 +288,8 @@ directory holds the state folder of the panel, see
 [What the panel does not protect](owner-panel.md#what-the-panel-does-not-protect).
 
 A container can live on after its terminal is gone. The permission lives on with it, so the session
-stays on the tab under "Connection lost" until you turn the switch off or press **Remove**.
+stays on both tabs until you turn the switch off. On the **Activity** tab it stands under "Connection
+lost", and **Remove** there takes the permission back too.
 
 "Off" takes back only the permission of the panel. A valid marker still counts until its end.
 
