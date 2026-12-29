@@ -65,7 +65,7 @@ def locked(path):
 
 
 class LauncherCase(unittest.TestCase):
-    timeout = 10
+    timeout = 30  # a start takes about 1 second, and up to 6 on a busy machine
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
