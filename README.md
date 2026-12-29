@@ -526,7 +526,7 @@ put this in `.mcp.json` in your project. More is in the
 ```
 
 **`gh`: the GitHub CLI with a short list of allowed operations.** The agent can read pull requests
-and CI runs, push its branch, open a pull request and comment on it.
+and CI runs, fetch branches, push its branch, open a pull request and comment on it.
 
 - A session starts without a login. You hand a token to one running session, from the host.
 - Everything in that session can read the token and use it past the list. The limits that hold are

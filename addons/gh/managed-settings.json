@@ -1,5 +1,8 @@
 {
   "permissions": {
+    "allow": [
+      "Bash(/opt/devenv/bin/devenv-fetch *)"
+    ],
     "ask": [
       "Bash(gh *)",
       "Bash(devenv-push *)",

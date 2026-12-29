@@ -41,6 +41,7 @@ GIT_ENVIRONMENT = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0",
+    "GIT_NO_LAZY_FETCH": "1",  # a missing object starts no download, which would run core.sshCommand of the repository
 }
 
 
@@ -67,9 +68,7 @@ def parse_args(args):
 
 
 def push(folder, branch):
-    work = Git("-C", folder, "-c", f"safe.directory={folder}")
-    if work.output("rev-parse", "--show-toplevel", check=False) != folder:
-        raise Refused(f"{folder} is not the top folder of a git repository")
+    work = work_repository(folder)
     commit = work.output("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", check=False)
     if not commit:
         raise Refused(f"no local branch {branch} in {folder}")
@@ -84,6 +83,14 @@ def push(folder, branch):
     if result.returncode == 0:
         print(f"devenv-push: pushed {commit} to {url} {branch}. refs/remotes/origin/{branch} is not updated here.")
     return result.returncode
+
+
+def work_repository(folder):
+    """git in the repository or linked worktree whose top folder is `folder`."""
+    work = Git("-C", folder, "-c", f"safe.directory={folder}")
+    if work.output("rev-parse", "--show-toplevel", check=False) != folder:
+        raise Refused(f"{folder} is not the top folder of a git repository")
+    return work
 
 
 def github_url(work):
@@ -133,8 +140,9 @@ class Git:
     def __init__(self, *options):
         self.command = [GIT_BINARY, *options]
 
-    def run(self, *args):
-        return subprocess.run(self.command + list(args), env=GIT_ENVIRONMENT)
+    def run(self, *args, input=None, stdin=None, stdout=None):
+        """git reads the bytes `input` or the open file `stdin`; with neither, the standard input of the caller."""
+        return subprocess.run(self.command + list(args), env=GIT_ENVIRONMENT, input=input, stdin=stdin, stdout=stdout)
 
     def output(self, *args, check=True):
         result = subprocess.run(self.command + list(args), env=GIT_ENVIRONMENT, capture_output=True, text=True)

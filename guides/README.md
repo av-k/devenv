@@ -6,7 +6,7 @@ Find the guide for what you want to do. If you are new here, start with the [REA
 | --- | --- |
 | [The owner panel](owner-panel.md) | Know every kind of card and its limits, the Conveyor and the state folder |
 | [Workspace tools](workspace-tools.md) | Show a tool of your project on the Add-ons tab, with a switch and reports |
-| [The gh add-on](gh-add-on.md) | Let an agent work with GitHub: token, allowed operations, push and merge |
+| [The gh add-on](gh-add-on.md) | Let an agent work with GitHub: token, allowed operations, fetch, push and merge |
 | [The playwright add-on](playwright-add-on.md) | Give an agent a browser |
 | [Writing add-ons](writing-add-ons.md) | Make your own add-on: its `Dockerfile` and `run.conf` |
 | [Network](network.md) | See what the filter rejected, allow address blocks, and reach services on the host |

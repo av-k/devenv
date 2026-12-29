@@ -1,0 +1,177 @@
+#!/usr/bin/python3 -I
+"""Updates refs/remotes/origin/* of a repository in the session from GitHub, with the token handed to this session.
+
+Usage: devenv-fetch <repository folder> [--prune]
+
+It fetches every branch and no tags. A branch that is gone on GitHub is
+reported, and removed only with --prune. The guide says what stays as it is.
+
+It works in two steps. The fetch has the token and runs from the empty
+transport repository of devenv-push, so no setting of the work repository
+changes where the token goes. The import has no token and no network: it
+copies the new objects and changes the refs, with the hooks turned off. It
+changes a ref only from the value that the ref had before the fetch.
+Exit codes: 0 done, 1 refused before the network, 2 the fetch failed, 3 the
+local update failed.
+guides/gh-add-on.md, "Fetching branches", has the reasons and the limits.
+"""
+
+import glob
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True  # no __pycache__ beside devenv-push, in a folder on PATH
+PUSH_PROGRAM_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "devenv-push")
+_loader = importlib.machinery.SourceFileLoader("devenv_push", PUSH_PROGRAM_PATH)
+devenv_push = importlib.util.module_from_spec(importlib.util.spec_from_loader(_loader.name, _loader))
+_loader.exec_module(devenv_push)
+Refused = devenv_push.Refused
+
+devenv_push.GIT_ENVIRONMENT["GIT_ALLOW_PROTOCOL"] = "https"  # git refuses every other protocol, also in a redirect
+REMOTE_REFS = "refs/remotes/origin/"
+REMOTE_HEAD = REMOTE_REFS + "HEAD"  # the default branch as the clone noted it, not a branch of GitHub
+SHORT_HASH_LENGTH = 7  # as git prints it
+
+
+def main(args=None):
+    args = sys.argv[1:] if args is None else args
+    try:
+        folder, prune = parse_args(args)
+        work = devenv_push.work_repository(folder)
+        url = devenv_push.github_url(work)
+        if devenv_push.is_partial_clone(work):
+            raise Refused(f"{folder} is a partial clone: the fetch needs every object here, so use a full clone")
+        with tempfile.TemporaryDirectory(prefix="devenv-fetch-") as temporary_folder:
+            transport = devenv_push.transport_repository(temporary_folder, work)
+            # Read before the fetch: a newer result that another run writes meanwhile then differs from these old
+            # values, and git refuses to put the older one back
+            here, symbolic = branch_refs(work)
+            print(f"devenv-fetch: {url}", flush=True)
+            return fetch(transport, url) or update(work, here, symbolic, transport, temporary_folder, prune)
+    except (Refused, UnicodeError, OSError) as refusal:  # UnicodeError: a branch name that is not UTF-8
+        complain(refusal)
+        return 1
+
+
+def parse_args(args):
+    if len(args) not in (1, 2) or args[1:] not in ([], ["--prune"]):
+        raise Refused("usage: devenv-fetch <repository folder> [--prune]")
+    return os.path.realpath(args[0]), len(args) == 2
+
+
+def fetch(transport, url):
+    """Step 1, with the token: every branch of GitHub into the transport repository. Returns 0 or 2."""
+    # One pack for all new objects, however few they are, and no housekeeping that could change it
+    transport.command += ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.unpackLimit=1"]
+    try:
+        transport.output("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", url,
+                         f"+refs/heads/*:{REMOTE_REFS}*")
+    except (Refused, UnicodeError) as failure:
+        complain(failure)
+        if "could not read Username" in str(failure):
+            complain("this session has no GitHub login, ask the owner")
+        return 2
+    return 0
+
+
+def update(work, here, symbolic, transport, temporary_folder, prune):
+    """Step 2, without the token and the network: the difference into the work repository. Returns 0 or 3."""
+    work.command += ["-c", "core.hooksPath=/dev/null"]  # else the reference-transaction hook runs
+    try:
+        on_github, _ = branch_refs(transport)
+        # A symbolic ref with the right commit counts too: it would move with the local branch that it names
+        changed = {ref: commit for ref, commit in on_github.items() if here.get(ref) != commit or ref in symbolic}
+        gone = {ref: commit for ref, commit in here.items() if ref not in on_github}
+        blocking = refs_in_the_way(gone, changed)
+        if blocking and not prune:
+            raise Refused(f"gone on GitHub and in the way of a new branch: {', '.join(map(short_name, blocking))}. "
+                          "Nothing is changed; --prune removes the gone branches")
+        import_objects(work, temporary_folder)
+        deletions = {ref: f"delete {ref} {commit}" for ref, commit in gone.items()} if prune else {}
+        change_refs(work, [deletions.pop(ref) for ref in blocking])
+        try:
+            updates = [update_line(ref, commit, here) for ref, commit in changed.items()]
+            change_refs(work, [*deletions.values(), *updates])
+        except (Refused, OSError) as failure:
+            removed = f"; already removed: {', '.join(map(short_name, blocking))}" if blocking else ""
+            raise Refused(f"{failure}{removed}") from failure
+    except (Refused, UnicodeError, OSError) as failure:
+        complain(f"GitHub answered, but the local update failed: {failure}")
+        return 3
+    report(here, changed, gone, prune)
+    return 0
+
+
+def branch_refs(repository):
+    """The refs of origin without origin/HEAD: {full ref name: full commit hash}, and the names of the symbolic ones."""
+    # The name comes first and only "\n" ends a line: a name may hold Unicode spaces, which strip() removes at the
+    # end of the output and splitlines() takes for the end of a line
+    listing = repository.output("for-each-ref", "--format=%(refname) %(objectname) %(symref)", REMOTE_REFS)
+    lines = [line.split(" ") for line in listing.split("\n") if line]
+    refs = {ref: commit for ref, commit, *_ in lines if ref != REMOTE_HEAD}
+    return refs, {ref for ref, _, *target in lines if any(target)}
+
+
+def refs_in_the_way(gone, changed):
+    """The gone refs that git must delete before it can create a new one: x for x/y, and x/y for x."""
+    folders_of_changed = {folder for ref in changed for folder in parent_names(ref)}
+    return [ref for ref in gone if ref in folders_of_changed or any(name in changed for name in parent_names(ref))]
+
+
+def parent_names(ref):
+    parts = ref.split("/")
+    return ["/".join(parts[:count]) for count in range(1, len(parts))]
+
+
+def import_objects(work, temporary_folder):
+    """Copies the pack of the fetch. There is none when every commit was here already."""
+    for pack in glob.glob(os.path.join(temporary_folder, "transport.git", "objects", "pack", "*.pack")):
+        with open(pack, "rb") as pack_file:
+            result = work.run("index-pack", "--stdin", stdin=pack_file, stdout=subprocess.DEVNULL)
+        if result.returncode != 0:
+            raise Refused("git index-pack failed")
+
+
+def update_line(ref, commit, here):
+    return f"update {ref} {commit} {here[ref]}" if ref in here else f"create {ref} {commit}"
+
+
+def change_refs(work, lines):
+    """One call for all lines: git changes nothing when one ref no longer has its old value."""
+    if not lines:
+        return
+    # --no-deref: a symbolic ref is replaced or deleted itself, not the local branch that it names
+    result = work.run("update-ref", "--no-deref", "--stdin", input="".join(f"{line}\n" for line in lines).encode())
+    if result.returncode != 0:
+        raise Refused("git update-ref failed, run the command again")
+
+
+def report(here, changed, gone, prune):
+    lines = [f"new      {short_name(ref)}  {short_hash(commit)}" if ref not in here
+             else f"plain    {short_name(ref)}  (was a symbolic ref)" if here[ref] == commit
+             else f"updated  {short_name(ref)}  {short_hash(here[ref])}..{short_hash(commit)}"
+             for ref, commit in changed.items()]
+    lines += [f"removed  {short_name(ref)}  (was {short_hash(commit)})" if prune
+              else f"gone     {short_name(ref)}  (kept; --prune removes it)" for ref, commit in gone.items()]
+    for line in lines or ["up to date"]:
+        print(f"  {line}")
+
+
+def short_name(ref):
+    return ref[len("refs/remotes/"):]
+
+
+def short_hash(commit):
+    return commit[:SHORT_HASH_LENGTH]
+
+
+def complain(message):
+    print(f"devenv-fetch: {message}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

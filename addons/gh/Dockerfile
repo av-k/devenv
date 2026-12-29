@@ -95,18 +95,22 @@ RUN export HOME=/root \
        done \
     && echo "gh:     ${version}" >> /opt/devenv/versions.txt
 
-# The gh wrapper with the list of allowed operations, and devenv-push, go where
-# the base puts the agents' wrappers: first in PATH, root-owned and unwritable,
-# so nothing in a session can replace them or put another gh ahead of them.
+# The gh wrapper with the list of allowed operations, devenv-fetch and
+# devenv-push go where the base puts the agents' wrappers: first in the image's
+# PATH, root-owned and unwritable, so nothing in a session can replace them. A
+# program in a session can still put a folder of its own ahead of them in PATH;
+# only the full path always means these files. devenv-fetch loads devenv-push
+# from its own folder, so the two stay together.
 # The PermissionRequest hook of the autonomous mode is not a command for the
-# session, so it goes to /opt/devenv/lib. All three run with the system Python
+# session, so it goes to /opt/devenv/lib. All four run with the system Python
 # in isolated mode, so nothing in the session's writable virtualenv is loaded.
-COPY --chown=0:0 --chmod=0555 gh devenv-push /opt/devenv/bin/
+COPY --chown=0:0 --chmod=0555 gh devenv-fetch devenv-push /opt/devenv/bin/
 COPY --chown=0:0 --chmod=0555 gh-auto-approve /opt/devenv/lib/
 
 # Claude Code asks before `gh`, `devenv-push` and `git push` calls, in every
-# project and in auto mode too, refuses gh called by an absolute path, and runs
-# the autonomous-mode hook; guides/gh-add-on.md says which forms of a command
+# project and in auto mode too, refuses gh called by an absolute path, runs
+# devenv-fetch by its full path without a question, and runs the
+# autonomous-mode hook; guides/gh-add-on.md says which forms of a command
 # the rules match. A drop-in file rather than managed-settings.json, so it
 # merges with a policy file the base or another add-on may bring. JSON has no
 # comments, so the rules and their limits are in guides/gh-add-on.md. Root-owned
@@ -114,12 +118,12 @@ COPY --chown=0:0 --chmod=0555 gh-auto-approve /opt/devenv/lib/
 # file alone, so other policy files keep their own owner and mode.
 COPY --chown=0:0 --chmod=0444 managed-settings.json /etc/claude-code/managed-settings.d/50-devenv-gh.json
 
-# The three programs start in the image, not first in a session: the wrapper
+# The four programs start in the image, not first in a session: the wrapper
 # runs gh for an allowed operation and refuses a forbidden one with its own
-# message, devenv-push refuses a call without arguments, and the hook answers
-# "allow" only while a marker names the session. The test marker is removed
-# in the same step, so the image carries none. A login shell of the session's
-# user must find the wrapper and devenv-push as well: /etc/profile sets a PATH
+# message, devenv-fetch and devenv-push refuse a call without arguments, and
+# the hook answers "allow" only while a marker names the session. The test
+# marker is removed in the same step, so the image carries none. A login shell
+# of the session's user must find the commands as well: /etc/profile sets a PATH
 # of its own, and the base puts the image's PATH back in /etc/profile.d.
 # Without that file `gh` in `bash -lc` is /usr/bin/gh, past the list of allowed
 # operations. Checked as node, in bash and in sh.
@@ -127,9 +131,12 @@ RUN /opt/devenv/bin/gh --version >/dev/null \
     && refusal="$(/opt/devenv/bin/gh pr merge 1 2>&1 >/dev/null || true)" \
     && case "${refusal}" in *"is not allowed in a devenv session"*) ;; \
            *) echo "gh wrapper: 'gh pr merge' was not refused: ${refusal}" >&2; exit 1 ;; esac \
-    && usage="$(/opt/devenv/bin/devenv-push 2>&1 || true)" \
-    && case "${usage}" in "devenv-push: usage:"*) ;; \
-           *) echo "devenv-push: a call without arguments was not refused: ${usage}" >&2; exit 1 ;; esac \
+    && for name in devenv-fetch devenv-push; do \
+           status=0; usage="$("/opt/devenv/bin/${name}" 2>&1)" || status=$?; \
+           case "${status} ${usage}" in "1 ${name}: usage:"*) ;; \
+               *) echo "${name}: a call without arguments was not refused with 1: ${status} ${usage}" >&2; \
+                  exit 1 ;; esac; \
+       done \
     && event='{"tool_name": "Bash", "session_id": "build", "tool_input": {"command": "gh pr view 1"}}' \
     && without_marker="$(echo "${event}" | /opt/devenv/lib/gh-auto-approve)" \
     && echo "$(( $(date +%s) + 600 )) build" > /etc/devenv/gh-auto \
@@ -141,7 +148,7 @@ RUN /opt/devenv/bin/gh --version >/dev/null \
     && case "${with_marker}" in *'"allow"'*) ;; \
            *) echo "gh-auto-approve: no allow with a marker: '${with_marker}'" >&2; exit 1 ;; esac \
     && for shell in bash sh; do \
-           for name in gh devenv-push; do \
+           for name in gh devenv-fetch devenv-push; do \
                if ! setpriv --reuid=node --regid=node --init-groups -- \
                        "${shell}" -lc 'test "$(command -v "${0##*/}")" = "$0"' "/opt/devenv/bin/${name}"; then \
                    echo "login ${shell}: ${name} is not /opt/devenv/bin/${name}" >&2; \

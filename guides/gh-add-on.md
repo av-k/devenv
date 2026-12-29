@@ -3,7 +3,8 @@
 After this guide you can give one session a GitHub login, and know what it can do with it.
 
 The add-on puts the GitHub CLI `gh` into the image. An agent can read pull requests and CI runs,
-push the branch of its task, open a pull request, comment on it and attach screenshots to it.
+fetch the branches of a repository, push the branch of its task, open a pull request, comment on it
+and attach screenshots to it.
 
 The image carries the program and no credentials. A session starts logged out. It acts on GitHub
 as you only after you hand that one session a token. Even then, the wrapper allows only the
@@ -30,10 +31,12 @@ The image gets the latest `gh` from the apt repository of GitHub at build time, 
 later. `devenv --versions --with gh` prints it. `devenv --update --with gh` takes a newer release.
 `devenv --build --with gh` keeps the cached one.
 
-`/opt/devenv/bin/gh` is a wrapper. It checks each call and then runs `/usr/bin/gh`. It comes first
-in `PATH`, so an agent or a script that calls `gh` reaches the wrapper. The package's own
-`/usr/bin/gh` stays in the image: you hand a session the token with it, and `devenv-push` takes the
-credentials from it. The add-on changes nothing in `docker run`.
+`/opt/devenv/bin/gh` is a wrapper. It checks each call and then runs `/usr/bin/gh`. Its folder comes
+first in the `PATH` of the image, so an agent or a script that calls `gh` normally reaches the
+wrapper. A program in the session can put another folder before it, also one that the session can
+write. A file with the name `gh`, `devenv-fetch` or `devenv-push` there runs instead. The package's
+own `/usr/bin/gh` stays in the image: you hand a session the token with it, and `devenv-fetch` and
+`devenv-push` take the credentials from it. The add-on changes nothing in `docker run`.
 
 **Add one host to the allowlist first.** `--attach` uploads to `uploads.github.com`, which the
 default `allowlist.txt` does not list. `github.com` and `api.github.com` are listed already. Add
@@ -167,7 +170,7 @@ one of the push.
 It never forces: GitHub takes the push only if the new commit contains all commits that the branch
 already has there. It sends no tags. It pushes the commit that it read at the start, also if `HEAD`
 in the shared worktree moves in the meantime. It does not update `refs/remotes/origin/<branch>`;
-`git fetch` does that.
+[`devenv-fetch`](#fetching-branches-devenv-fetch) does that.
 
 **The repository takes no part in the push itself.** Before the push, the program reads these from
 the repository: its top folder, the commit of the branch, the URL of `origin`, whether it is a
@@ -177,7 +180,8 @@ repository in a temporary folder that borrows those objects. That repository has
 remotes and no refs, and only the settings of a new repository. So after the URL of `origin` is
 read, nothing in the config of your repository changes where the push goes or what runs in it: no
 `insteadOf` rewrite, no `pushurl`, no remote named like the URL, no proxy, TLS or header setting,
-no `core.hooksPath`, no `core.askPass`. The `pre-push` hook of the repository does not run. Git
+no `core.hooksPath`, no `core.askPass`. When an object is missing, Git does not download it, so the
+reads start no program that the config names for that. The `pre-push` hook of the repository does not run. Git
 reads no system or global config and nothing from the environment of the caller. It gets the
 credentials of `/usr/bin/gh` for `https://github.com`, with `HOME` set to the home of the user.
 
@@ -186,6 +190,72 @@ your project for the agent. You watch the rest.
 
 `git push` itself stays as it was. Claude Code asks before it, and the session has no credentials
 for it unless something sets them up.
+
+## Fetching branches: `devenv-fetch`
+
+`devenv-fetch` gets all branches of `origin` from GitHub into `refs/remotes/origin/*`. It takes the
+top folder of a repository or of a linked worktree. For example, for the project directory:
+
+```bash
+/opt/devenv/bin/devenv-fetch /app
+```
+
+Tell your agents this full path. It is the only form that Claude Code runs without a question, see
+[Claude Code's rules](#claude-codes-rules). It needs no autonomous mode. It works in every session
+that you gave a login, and the token decides which repositories it can read.
+
+The command prints the address and one line for each branch that differs, or `up to date`:
+
+```text
+devenv-fetch: https://github.com/OWNER/REPO
+  updated  origin/develop  1a2b3c4..5d6e7f8
+  new      origin/reports  9a8b7c6
+  gone     origin/old-reports  (kept; --prune removes it)
+```
+
+- **Only these refs.** Local branches, tags, the stash, `HEAD`, `origin/HEAD`, the index and your
+  files stay as they are. New objects and the logs of the refs are written too. If the session has
+  replaced the folder `refs/remotes/origin` with a link to another folder, the refs there change.
+- **No tags.** A plain `git fetch` also brings new tags. This command never does, because fetched
+  and local tags share one place.
+- **Gone branches.** A branch that is gone on GitHub is reported and kept: its ref can be the last
+  name of its commits. Add `--prune` after the folder to remove all gone branches.
+- **A branch that became a folder.** When `x` is gone and `x/y` is new, or the other way round, Git
+  cannot keep both. Without `--prune` nothing changes, and the exit code is 3.
+- **A force push on GitHub** needs no option: the refs follow GitHub.
+- **A symbolic ref** in the place of a branch of `origin` becomes a plain one, so a local commit
+  cannot move it. When the commit stays the same, the line starts with `plain`.
+  A symbolic ref that points to no commit is not reported as gone, and `--prune` keeps it.
+- **Shallow clones and linked worktrees** work. The Git folder that the worktrees share must be
+  in the session. A partial clone is refused, as for a push.
+
+| Exit code | Meaning | What changed |
+| --- | --- | --- |
+| 0 | Done, or nothing new | Refs of `origin`, as printed |
+| 1 | Refused before the network: wrong arguments, not a top folder, `origin` is not one github.com repository, a partial clone | Nothing |
+| 2 | The fetch failed: no login, no access, or no network | Nothing |
+| 3 | GitHub answered, but the update of the repository failed, for example because another fetch ran | See below |
+
+After exit code 3, new objects can be in the repository. Before Git writes a ref, it locks all refs
+of the call and compares them with their values from before the fetch. If one differs, it changes
+none. So a slow run does not put an older commit over the result of a newer one. With `--prune`
+there can be two calls: the first removes the gone branches that are in the way of new ones. When
+only the second fails, the message names the removed branches. A run that is killed while Git writes
+can leave a part of the refs changed. In all these cases, run the command again to finish.
+
+**The fetch has the token, and the update has not.** The fetch runs from the same kind of empty
+repository as the push, over HTTPS only. The update copies the new objects and changes the refs. It
+uses no network, gets no credentials and runs no hooks. Some Git processes do read the config of
+your repository, but none of its settings starts a program or changes where the token goes.
+
+**What it does not protect from.** The token is readable in the session, with or without this
+command. See [What limits a session with a token](#what-limits-a-session-with-a-token). The session
+can also change the URL of `origin` to another GitHub repository that the token can read, and it can
+write the refs of `origin` itself. The printed address shows which repository was fetched.
+
+It is also safer than `git fetch` on the host for a repository that a session can change. On the
+host, Git follows the config of the repository: a setting such as `core.sshCommand` names a program
+that then runs with your rights.
 
 ## Autonomous mode for one Claude session
 
@@ -324,10 +394,13 @@ The add-on installs `/etc/claude-code/managed-settings.d/50-devenv-gh.json`:
   the wrapper. **`deny`** also for `devenv-push` called by a path, so that the `ask` rule always
   sees it. A command with `/bin/gh ` or `/devenv-push` in its text, for example in an argument, is
   refused as well.
+- **`allow`** for `/opt/devenv/bin/devenv-fetch` with its arguments. Only this full path is on the
+  list, because a bare name can start another file: see [Build and start](#build-and-start). The bare
+  name works too, and Claude Code treats it like any other command.
 - **The `PermissionRequest` hook** of the autonomous mode.
 
 The rules ask in auto mode too. "Don't ask again" does not lift them: an allow rule of your own does
-not outrank a managed `ask`. They do not cover:
+not outrank a managed `ask`. The `ask` and `deny` rules do not cover:
 
 - **Other forms.** The rules match the command text only. `sh -c 'gh ...'`, a script that calls gh,
   or `curl` with the token do not match. The wrapper still checks every `gh` call that reaches it.
@@ -338,9 +411,9 @@ not outrank a managed `ask`. They do not cover:
   this file, its rules and its hook with it. `/status` shows the source in force, `/permissions`
   shows the rules.
 
-Codex and Antigravity do not read these rules: their own approval settings decide. The wrapper and
-`devenv-push` apply to them as to Claude, also in a login shell (`bash -lc`): the image puts its
-`PATH` back there for the session's user, so `gh` is still the wrapper.
+Codex and Antigravity do not read these rules: their own approval settings decide. The wrapper,
+`devenv-fetch` and `devenv-push` apply to them as to Claude, also in a login shell (`bash -lc`): the
+image puts its `PATH` back there for the session's user, so `gh` is still the wrapper.
 
 ## Network
 

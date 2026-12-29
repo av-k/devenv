@@ -40,7 +40,8 @@ devenv --with tree bash
 - **Set `HOME=/root` for steps that write to `$HOME`.** The base sets `HOME=/home/node` for later
   stages. A tool that runs as root, such as npm, would leave root-owned files in the home of the
   session.
-- **Put commands into `/opt/devenv/bin`**, root-owned and read-only. That folder is first in `PATH`.
+- **Put commands into `/opt/devenv/bin`**, root-owned and read-only. That folder is first in the
+  `PATH` of the image. A program in the session can put another folder before it for its commands.
   The writable Python environment of the session comes before `/usr/local/bin`, so a command that
   wraps another must call it by its full path.
 - **If you change `PATH`, write `/etc/profile.d/devenv-path.sh` again.** A login shell takes its

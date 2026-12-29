@@ -83,9 +83,9 @@ RUN export HOME=/root \
     && chown -R root:root "${PLAYWRIGHT_BROWSERS_PATH}" \
     && chmod -R a+rX,go-w "${PLAYWRIGHT_BROWSERS_PATH}"
 
-# Where the base puts the agents' wrappers: first in PATH, root-owned and
-# unwritable, so nothing in a session can replace it or put another
-# playwright-mcp ahead of it.
+# Where the base puts the agents' wrappers: first in the image's PATH,
+# root-owned and unwritable, so nothing in a session can replace it. A program
+# in a session can still put a folder of its own ahead of it in PATH.
 COPY playwright-mcp /opt/devenv/bin/playwright-mcp
 RUN chown root:root /opt/devenv/bin/playwright-mcp \
     && chmod 0555 /opt/devenv/bin/playwright-mcp

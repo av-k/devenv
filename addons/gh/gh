@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Runs the gh that the add-on installed, but only for the operations it allows.
 
-Installed as /opt/devenv/bin/gh, root-owned and in PATH before every folder the
-session can write to, so every agent and script in the session that calls `gh`
-comes here. Everything outside OPERATIONS is
+Installed as /opt/devenv/bin/gh, root-owned and first in the PATH of the image,
+so an agent or script that calls `gh` comes here, unless a program in the
+session puts another folder before it in PATH. Everything outside OPERATIONS is
 refused before gh starts: close, reopen, review, release, repository
 changes, `gh api`, `gh auth` except `status`, aliases and extensions. A merge
 runs only for a repository and base branch the owner wrote into
